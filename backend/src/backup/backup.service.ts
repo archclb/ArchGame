@@ -19,24 +19,32 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
   private readonly directory = process.env.BACKUP_DIR || '/backups';
   private restoreInProgress = false;
   private scheduledTimer?: NodeJS.Timeout;
-  private dailyTimer?: NodeJS.Timeout;
 
   onModuleInit() {
     mkdirSync(this.directory, { recursive: true });
     if (process.env.BACKUP_AUTO_ENABLED === 'false') return;
-    const now = new Date();
-    const next = new Date(now);
-    next.setHours(2, 0, 0, 0);
-    if (next <= now) next.setDate(next.getDate() + 1);
-    this.scheduledTimer = setTimeout(() => {
+    const latestAutomatic = this.readBackups()
+      .filter(item => item.kind === 'automatic')
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))[0];
+    if (!latestAutomatic || Date.now() - new Date(latestAutomatic.createdAt).getTime() > 24 * 60 * 60 * 1000) {
       void this.runAutomaticBackup();
-      this.dailyTimer = setInterval(() => void this.runAutomaticBackup(), 24 * 60 * 60 * 1000);
-    }, next.getTime() - now.getTime());
+    }
+    this.scheduleNextAutomaticBackup();
   }
 
   onModuleDestroy() {
     if (this.scheduledTimer) clearTimeout(this.scheduledTimer);
-    if (this.dailyTimer) clearInterval(this.dailyTimer);
+  }
+
+  private scheduleNextAutomaticBackup() {
+    const now = new Date();
+    const next = new Date(now);
+    next.setHours(2, 0, 0, 0);
+    if (next <= now) next.setDate(next.getDate() + 1);
+    this.scheduledTimer = setTimeout(async () => {
+      await this.runAutomaticBackup();
+      this.scheduleNextAutomaticBackup();
+    }, next.getTime() - now.getTime());
   }
 
   assertAccessKey(candidate?: string) {
