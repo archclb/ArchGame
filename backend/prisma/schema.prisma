@@ -1,0 +1,74 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum DeviceStatus {
+  AVAILABLE
+  IN_USE
+  DISABLED
+}
+
+enum SessionStatus {
+  ACTIVE
+  FINISHED
+  CANCELLED
+}
+
+model Device {
+  id          String       @id @default(uuid())
+  name        String       @unique
+  type        String
+  hourlyRate  Int
+  status      DeviceStatus @default(AVAILABLE)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+  sessions    Session[]
+}
+
+model Session {
+  id                String        @id @default(uuid())
+  deviceId          String
+  device            Device        @relation(fields: [deviceId], references: [id])
+  customerName      String?
+  status            SessionStatus @default(ACTIVE)
+  startedAt         DateTime      @default(now())
+  endedAt           DateTime?
+  hourlyRateSnapshot Int
+  durationSeconds   Int?
+  usageAmount       Int?
+  addonsAmount      Int            @default(0)
+  totalAmount       Int?
+  createdAt         DateTime       @default(now())
+  addons            SessionAddon[]
+
+  @@index([deviceId, status])
+  @@index([startedAt])
+}
+
+model Addon {
+  id        String         @id @default(uuid())
+  name      String         @unique
+  price     Int
+  active    Boolean        @default(true)
+  createdAt DateTime       @default(now())
+  sessions  SessionAddon[]
+}
+
+model SessionAddon {
+  id        String   @id @default(uuid())
+  sessionId String
+  addonId   String?
+  name      String
+  unitPrice Int
+  quantity  Int      @default(1)
+  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  addon     Addon?   @relation(fields: [addonId], references: [id], onDelete: SetNull)
+  createdAt DateTime @default(now())
+
+  @@index([sessionId])
+}
