@@ -1,0 +1,164 @@
+import {
+  BadRequestException,
+  Injectable,
+  Logger,
+  OnModuleDestroy,
+  OnModuleInit,
+  UnauthorizedException,
+} from '@nestjs/common';
+import { timingSafeEqual, randomUUID } from 'node:crypto';
+import { createReadStream, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { join, basename } from 'node:path';
+import { spawn } from 'node:child_process';
+
+type BackupInfo = { name: string; size: number; createdAt: string; kind: 'manual' | 'automatic' | 'safety' };
+
+@Injectable()
+export class BackupService implements OnModuleInit, OnModuleDestroy {
+  private readonly logger = new Logger(BackupService.name);
+  private readonly directory = process.env.BACKUP_DIR || '/backups';
+  private restoreInProgress = false;
+  private scheduledTimer?: NodeJS.Timeout;
+  private dailyTimer?: NodeJS.Timeout;
+
+  onModuleInit() {
+    mkdirSync(this.directory, { recursive: true });
+    if (process.env.BACKUP_AUTO_ENABLED === 'false') return;
+    const now = new Date();
+    const next = new Date(now);
+    next.setHours(2, 0, 0, 0);
+    if (next <= now) next.setDate(next.getDate() + 1);
+    this.scheduledTimer = setTimeout(() => {
+      void this.runAutomaticBackup();
+      this.dailyTimer = setInterval(() => void this.runAutomaticBackup(), 24 * 60 * 60 * 1000);
+    }, next.getTime() - now.getTime());
+  }
+
+  onModuleDestroy() {
+    if (this.scheduledTimer) clearTimeout(this.scheduledTimer);
+    if (this.dailyTimer) clearInterval(this.dailyTimer);
+  }
+
+  assertAccessKey(candidate?: string) {
+    const expected = process.env.BACKUP_ACCESS_KEY;
+    if (!expected || !candidate) throw new UnauthorizedException('کلید دسترسی بکاپ تنظیم نشده یا معتبر نیست. مقدار BACKUP_ACCESS_KEY را در فایل .env تنظیم کنید.');
+    const a = Buffer.from(expected);
+    const b = Buffer.from(candidate);
+    if (a.length !== b.length || !timingSafeEqual(a, b)) {
+      throw new UnauthorizedException('کلید دسترسی بکاپ اشتباه است.');
+    }
+  }
+
+  listBackups() {
+    const backups = this.readBackups();
+    return {
+      configured: Boolean(process.env.BACKUP_ACCESS_KEY),
+      automaticEnabled: process.env.BACKUP_AUTO_ENABLED !== 'false',
+      retentionDays: Number(process.env.BACKUP_RETENTION_DAYS || 30),
+      backups: backups.sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 30),
+    };
+  }
+
+  async createManualBackup() {
+    return this.createBackupFile('manual');
+  }
+
+  async restoreBackup(uploadPath: string) {
+    if (this.restoreInProgress) throw new BadRequestException('عملیات دیگری در حال اجراست؛ کمی بعد دوباره تلاش کنید.');
+    this.restoreInProgress = true;
+    let safetyPath = '';
+    try {
+      await this.runCommand('pg_restore', ['--list', uploadPath]);
+      safetyPath = await this.createBackupFile('safety');
+      try {
+        await this.runCommand('pg_restore', [
+          '--clean', '--if-exists', '--single-transaction', '--exit-on-error',
+          '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), uploadPath,
+        ]);
+      } catch (error) {
+        this.logger.error('Restore failed; PostgreSQL single-transaction rollback was requested.', error instanceof Error ? error.stack : String(error));
+        throw new BadRequestException(`بازیابی انجام نشد و تغییرات دیتابیس به‌صورت تراکنشی برگشت داده شد. بکاپ ایمنی قبل از عملیات: ${basename(safetyPath)}`);
+      }
+      return { success: true, safetyBackup: basename(safetyPath), message: 'بازیابی با موفقیت انجام شد. برای اطمینان، صفحه را تازه‌سازی کنید.' };
+    } finally {
+      this.restoreInProgress = false;
+      try { unlinkSync(uploadPath); } catch { /* temporary upload may already be removed */ }
+    }
+  }
+
+  async createBackupFile(kind: BackupInfo['kind']) {
+    mkdirSync(this.directory, { recursive: true });
+    const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
+    const fileName = `archgame-${kind}-${timestamp}.dump`;
+    const filePath = join(this.directory, fileName);
+    try {
+      await this.runCommand('pg_dump', ['--format=custom', '--no-owner', '--no-acl', '--file', filePath, '--dbname', this.databaseUrl()]);
+      return filePath;
+    } catch (error) {
+      try { unlinkSync(filePath); } catch { /* incomplete output cleanup */ }
+      throw new BadRequestException('ساخت فایل پشتیبان ناموفق بود. اتصال دیتابیس و فضای دیسک را بررسی کنید.');
+    }
+  }
+
+  createReadStream(filePath: string) {
+    return createReadStream(filePath);
+  }
+
+  getBackupPath(fileName: string) {
+    const safeName = basename(fileName);
+    if (safeName !== fileName || !safeName.endsWith('.dump')) throw new BadRequestException('نام فایل پشتیبان نامعتبر است.');
+    const path = join(this.directory, safeName);
+    if (!existsSync(path)) throw new BadRequestException('فایل پشتیبان پیدا نشد.');
+    return path;
+  }
+
+  private async runAutomaticBackup() {
+    try {
+      const file = await this.createBackupFile('automatic');
+      this.logger.log(`Automatic backup created: ${basename(file)}`);
+      this.pruneOldBackups();
+    } catch (error) {
+      this.logger.error('Automatic backup failed', error instanceof Error ? error.stack : String(error));
+    }
+  }
+
+  private pruneOldBackups() {
+    const retentionDays = Math.max(1, Number(process.env.BACKUP_RETENTION_DAYS || 30));
+    const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
+    for (const backup of this.readBackups()) {
+      if (backup.kind === 'safety') continue;
+      const path = join(this.directory, backup.name);
+      if (new Date(backup.createdAt).getTime() < cutoff) {
+        try { unlinkSync(path); } catch { /* ignore cleanup errors */ }
+      }
+    }
+  }
+
+  private readBackups(): BackupInfo[] {
+    try {
+      return readdirSync(this.directory)
+        .filter(name => /^archgame-(manual|automatic|safety)-.+\.dump$/.test(name))
+        .map(name => {
+          const info = statSync(join(this.directory, name));
+          const kind = name.includes('-manual-') ? 'manual' : name.includes('-safety-') ? 'safety' : 'automatic';
+          return { name, size: info.size, createdAt: info.mtime.toISOString(), kind };
+        });
+    } catch { return []; }
+  }
+
+  private databaseUrl() {
+    const url = process.env.DATABASE_URL;
+    if (!url) throw new BadRequestException('DATABASE_URL تنظیم نشده است.');
+    return url;
+  }
+
+  private runCommand(command: string, args: string[]) {
+    return new Promise<void>((resolve, reject) => {
+      const child = spawn(command, args, { env: process.env, stdio: ['ignore', 'ignore', 'pipe'] });
+      let stderr = '';
+      child.stderr.on('data', chunk => { stderr += chunk.toString(); });
+      child.once('error', reject);
+      child.once('close', code => code === 0 ? resolve() : reject(new Error(`${command} exited with code ${code}: ${stderr.slice(-4000)}`)));
+    });
+  }
+}
