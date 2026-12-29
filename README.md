@@ -20,7 +20,7 @@
 
 روش پیشنهادی production این است که GitHub Actions ایمیج‌های Backend و Frontend را بسازد و در GitHub Container Registry (GHCR) منتشر کند. سرور فقط ایمیج‌ها را pull می‌کند؛ روی سرور نیازی به Git، Node.js یا build کردن سورس نیست.
 
-پس از merge شدن تغییرات به `main`، منتظر موفقیت workflow **Publish Docker images** بمانید. سپس روی سرور:
+پس از merge شدن تغییرات به `main`، منتظر موفقیت workflow **Publish Docker images** بمانید. در اولین انتشار، در GitHub وارد بخش Packages مخزن شوید و visibility هر دو package با نام‌های `archgame-api` و `archgame-web` را در صورت Private بودن به Public تغییر دهید؛ در غیر این صورت سرور برای pull به `docker login ghcr.io` با توکن دارای مجوز `read:packages` نیاز دارد. سپس روی سرور:
 
 ```bash
 mkdir -p ~/archgame && cd ~/archgame
