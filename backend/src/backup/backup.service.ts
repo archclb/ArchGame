@@ -126,9 +126,9 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
     const retentionDays = Math.max(1, Number(process.env.BACKUP_RETENTION_DAYS || 30));
     const cutoff = Date.now() - retentionDays * 24 * 60 * 60 * 1000;
     for (const backup of this.readBackups()) {
-      if (backup.kind === 'safety') continue;
       const path = join(this.directory, backup.name);
-      if (new Date(backup.createdAt).getTime() < cutoff) {
+      const backupCutoff = backup.kind === 'safety' ? Date.now() - 90 * 24 * 60 * 60 * 1000 : cutoff;
+      if (new Date(backup.createdAt).getTime() < backupCutoff) {
         try { unlinkSync(path); } catch { /* ignore cleanup errors */ }
       }
     }
