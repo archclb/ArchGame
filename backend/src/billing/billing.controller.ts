@@ -23,6 +23,14 @@ export class BillingController {
     return this.billing.startSession(deviceId, body.customerName);
   }
 
+  @Post('sessions/:sessionId/addons')
+  addSessionAddon(
+    @Param('sessionId') sessionId: string,
+    @Body() body: { name?: string; unitPrice?: number; quantity?: number } = {},
+  ) {
+    return this.billing.addSessionAddon(sessionId, body);
+  }
+
   @Post('sessions/:sessionId/finish')
   finishSession(@Param('sessionId') sessionId: string) {
     return this.billing.finishSession(sessionId);
