@@ -6,8 +6,8 @@ import {
   OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
-import { timingSafeEqual, randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { timingSafeEqual } from 'node:crypto';
+import { createReadStream, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { spawn } from 'node:child_process';
 
@@ -114,13 +114,6 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
     return createReadStream(filePath);
   }
 
-  getBackupPath(fileName: string) {
-    const safeName = basename(fileName);
-    if (safeName !== fileName || !safeName.endsWith('.dump')) throw new BadRequestException('نام فایل پشتیبان نامعتبر است.');
-    const path = join(this.directory, safeName);
-    if (!existsSync(path)) throw new BadRequestException('فایل پشتیبان پیدا نشد.');
-    return path;
-  }
 
   private async runAutomaticBackup() {
     try {
