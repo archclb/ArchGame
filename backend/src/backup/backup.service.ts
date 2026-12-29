@@ -75,9 +75,19 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
           '--clean', '--if-exists', '--single-transaction', '--exit-on-error',
           '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), uploadPath,
         ]);
+        try {
+          await this.runCommand('npx', ['prisma', 'migrate', 'deploy']);
+        } catch (migrationError) {
+          this.logger.error('Post-restore migrations failed; restoring the safety backup.', migrationError instanceof Error ? migrationError.stack : String(migrationError));
+          await this.runCommand('pg_restore', [
+            '--clean', '--if-exists', '--single-transaction', '--exit-on-error',
+            '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), safetyPath,
+          ]);
+          throw new Error('Migration failed; the pre-restore safety backup was restored.');
+        }
       } catch (error) {
-        this.logger.error('Restore failed; PostgreSQL single-transaction rollback was requested.', error instanceof Error ? error.stack : String(error));
-        throw new BadRequestException(`بازیابی انجام نشد و تغییرات دیتابیس به‌صورت تراکنشی برگشت داده شد. بکاپ ایمنی قبل از عملیات: ${basename(safetyPath)}`);
+        this.logger.error('Restore failed; transaction rollback or safety restore was attempted.', error instanceof Error ? error.stack : String(error));
+        throw new BadRequestException(`بازیابی انجام نشد و دیتابیس قبلی بازیابی شد. بکاپ ایمنی: ${basename(safetyPath)}`);
       }
       return { success: true, safetyBackup: basename(safetyPath), message: 'بازیابی با موفقیت انجام شد. برای اطمینان، صفحه را تازه‌سازی کنید.' };
     } finally {
