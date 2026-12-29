@@ -7,7 +7,7 @@ import { calculateUsageCharge } from './pricing';
 export class BillingService {
   constructor(private readonly prisma: PrismaService) {}
 
-  async createDevice(input: { name?: string; type?: string; hourlyRate?: number }) {
+  async createDevice(input: { name?: string; type?: string; categoryId?: string; hourlyRate?: number }) {
     const name = input.name?.trim();
     const type = input.type?.trim();
     const hourlyRate = input.hourlyRate;
@@ -17,8 +17,13 @@ export class BillingService {
       throw new BadRequestException('تعرفه ساعتی باید عدد صحیح مثبت باشد.');
     }
 
+    const category = input.categoryId
+      ? await this.prisma.deviceCategory.findUnique({ where: { id: input.categoryId } })
+      : await this.prisma.deviceCategory.upsert({ where: { name: type }, create: { name: type }, update: {} });
+    if (!category || !category.active) throw new BadRequestException('دسته‌بندی دستگاه معتبر یا فعال نیست.');
+
     try {
-      return await this.prisma.device.create({ data: { name, type, hourlyRate: hourlyRate as number } });
+      return await this.prisma.device.create({ data: { name, type: category.name, category: { connect: { id: category.id } }, hourlyRate: hourlyRate as number }, include: { category: true } });
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
         throw new ConflictException('دستگاهی با این نام قبلاً ثبت شده است.');
@@ -30,17 +35,22 @@ export class BillingService {
   listDevices() {
     return this.prisma.device.findMany({
       orderBy: { createdAt: 'asc' },
-      include: { sessions: { where: { status: 'ACTIVE' }, take: 1, include: { addons: true } } },
+      include: { category: true, sessions: { where: { status: 'ACTIVE' }, take: 1, include: { addons: true } } },
     });
   }
 
 
-  async updateDevice(deviceId: string, input: { name?: string; type?: string; hourlyRate?: number; status?: 'AVAILABLE' | 'DISABLED' }) {
+  async updateDevice(deviceId: string, input: { name?: string; type?: string; categoryId?: string; hourlyRate?: number; status?: 'AVAILABLE' | 'DISABLED' }) {
     const device = await this.prisma.device.findUnique({ where: { id: deviceId } });
     if (!device) throw new NotFoundException('دستگاه پیدا نشد.');
     const data: Prisma.DeviceUpdateInput = {};
     if (input.name !== undefined) { const name = input.name.trim(); if (!name) throw new BadRequestException('نام دستگاه الزامی است.'); data.name = name; }
     if (input.type !== undefined) { const type = input.type.trim(); if (!type) throw new BadRequestException('نوع دستگاه الزامی است.'); data.type = type; }
+    if (input.categoryId !== undefined) {
+      const category = await this.prisma.deviceCategory.findUnique({ where: { id: input.categoryId } });
+      if (!category || !category.active) throw new BadRequestException('دسته‌بندی دستگاه معتبر یا فعال نیست.');
+      data.category = { connect: { id: category.id } }; data.type = category.name;
+    }
     if (input.hourlyRate !== undefined) { if (!Number.isSafeInteger(input.hourlyRate) || input.hourlyRate <= 0) throw new BadRequestException('تعرفه ساعتی باید عدد صحیح مثبت باشد.'); data.hourlyRate = input.hourlyRate; }
     if (input.status !== undefined) {
       if (!['AVAILABLE', 'DISABLED'].includes(input.status)) throw new BadRequestException('وضعیت دستگاه نامعتبر است.');
@@ -52,6 +62,61 @@ export class BillingService {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('دستگاهی با این نام قبلاً ثبت شده است.');
       throw error;
     }
+  }
+
+
+  listDeviceCategories() {
+    return this.prisma.deviceCategory.findMany({ orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }], include: { _count: { select: { devices: true } } } });
+  }
+
+  async createDeviceCategory(input: { name?: string; sortOrder?: number }) {
+    const name = input.name?.trim();
+    if (!name) throw new BadRequestException('نام دسته‌بندی الزامی است.');
+    const sortOrder = input.sortOrder ?? 0;
+    if (!Number.isSafeInteger(sortOrder)) throw new BadRequestException('ترتیب باید عدد صحیح باشد.');
+    try { return await this.prisma.deviceCategory.create({ data: { name, sortOrder } }); }
+    catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('این دسته‌بندی قبلاً ثبت شده است.'); throw error; }
+  }
+
+  async updateDeviceCategory(id: string, input: { name?: string; sortOrder?: number; active?: boolean }) {
+    const current = await this.prisma.deviceCategory.findUnique({ where: { id } });
+    if (!current) throw new NotFoundException('دسته‌بندی پیدا نشد.');
+    const data: Prisma.DeviceCategoryUpdateInput = {};
+    if (input.name !== undefined) { const name = input.name.trim(); if (!name) throw new BadRequestException('نام دسته‌بندی الزامی است.'); data.name = name; }
+    if (input.sortOrder !== undefined) { if (!Number.isSafeInteger(input.sortOrder)) throw new BadRequestException('ترتیب باید عدد صحیح باشد.'); data.sortOrder = input.sortOrder; }
+    if (input.active !== undefined) data.active = input.active;
+    try {
+      const updated = await this.prisma.deviceCategory.update({ where: { id }, data });
+      if (input.name !== undefined) await this.prisma.device.updateMany({ where: { categoryId: id }, data: { type: updated.name } });
+      return updated;
+    } catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('این نام دسته‌بندی قبلاً استفاده شده است.'); throw error; }
+  }
+
+  listAddons(includeInactive = true) {
+    return this.prisma.addon.findMany({ where: includeInactive ? {} : { active: true }, orderBy: [{ category: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }] });
+  }
+
+  async createAddon(input: { name?: string; price?: number; category?: string; sortOrder?: number }) {
+    const name = input.name?.trim(); const category = input.category?.trim() || 'سایر';
+    if (!name) throw new BadRequestException('نام آیتم الزامی است.');
+    if (!Number.isSafeInteger(input.price) || (input.price ?? 0) <= 0) throw new BadRequestException('قیمت باید عدد صحیح مثبت باشد.');
+    const sortOrder = input.sortOrder ?? 0;
+    if (!Number.isSafeInteger(sortOrder)) throw new BadRequestException('ترتیب باید عدد صحیح باشد.');
+    try { return await this.prisma.addon.create({ data: { name, price: input.price as number, category, sortOrder } }); }
+    catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('این آیتم قبلاً ثبت شده است.'); throw error; }
+  }
+
+  async updateAddon(id: string, input: { name?: string; price?: number; category?: string; sortOrder?: number; active?: boolean }) {
+    const current = await this.prisma.addon.findUnique({ where: { id } });
+    if (!current) throw new NotFoundException('آیتم پیدا نشد.');
+    const data: Prisma.AddonUpdateInput = {};
+    if (input.name !== undefined) { const name = input.name.trim(); if (!name) throw new BadRequestException('نام آیتم الزامی است.'); data.name = name; }
+    if (input.price !== undefined) { if (!Number.isSafeInteger(input.price) || input.price <= 0) throw new BadRequestException('قیمت باید عدد صحیح مثبت باشد.'); data.price = input.price; }
+    if (input.category !== undefined) { const category = input.category.trim(); if (!category) throw new BadRequestException('دسته آیتم الزامی است.'); data.category = category; }
+    if (input.sortOrder !== undefined) { if (!Number.isSafeInteger(input.sortOrder)) throw new BadRequestException('ترتیب باید عدد صحیح باشد.'); data.sortOrder = input.sortOrder; }
+    if (input.active !== undefined) data.active = input.active;
+    try { return await this.prisma.addon.update({ where: { id }, data }); }
+    catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('این نام آیتم قبلاً استفاده شده است.'); throw error; }
   }
 
   listSessions(search?: string) {
@@ -132,14 +197,15 @@ export class BillingService {
     }
   }
 
-  async addSessionAddon(sessionId: string, input: { name?: string; unitPrice?: number; quantity?: number }) {
-    const name = input.name?.trim();
-    const unitPrice = input.unitPrice;
+  async addSessionAddon(sessionId: string, input: { addonId?: string; name?: string; unitPrice?: number; quantity?: number }) {
     const quantity = input.quantity ?? 1;
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1000) throw new BadRequestException('تعداد باید عدد صحیح بین ۱ تا ۱۰۰۰ باشد.');
+    const catalogItem = input.addonId ? await this.prisma.addon.findUnique({ where: { id: input.addonId } }) : null;
+    if (input.addonId && (!catalogItem || !catalogItem.active)) throw new BadRequestException('آیتم انتخاب‌شده وجود ندارد یا غیرفعال است.');
+    const name = catalogItem?.name ?? input.name?.trim();
+    const unitPrice = catalogItem?.price ?? input.unitPrice;
     if (!name) throw new BadRequestException('نام قلم الزامی است.');
-    if (!Number.isSafeInteger(unitPrice) || (unitPrice ?? 0) <= 0) {
-      throw new BadRequestException('مبلغ هر قلم باید عدد صحیح مثبت باشد.');
-    }
+    if (!Number.isSafeInteger(unitPrice) || (unitPrice ?? 0) <= 0) throw new BadRequestException('مبلغ هر قلم باید عدد صحیح مثبت باشد.');
     if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1000) {
       throw new BadRequestException('تعداد باید عدد صحیح بین ۱ تا ۱۰۰۰ باشد.');
     }
@@ -153,7 +219,7 @@ export class BillingService {
       if (!session) throw new NotFoundException('جلسه پیدا نشد.');
       if (session.status !== 'ACTIVE') throw new ConflictException('امکان افزودن قلم به جلسه بسته‌شده وجود ندارد.');
       await tx.sessionAddon.create({
-        data: { sessionId, name, unitPrice: unitPrice as number, quantity },
+        data: { sessionId, addonId: catalogItem?.id, name, unitPrice: unitPrice as number, quantity },
       });
       const updated = await tx.session.update({
         where: { id: sessionId },
