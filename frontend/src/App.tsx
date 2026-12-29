@@ -55,7 +55,7 @@ export default function App() {
       if (!cancelled) setQuotes(old => ({ ...old, ...Object.fromEntries(results.filter(Boolean) as [string, Quote][]) }));
     });
     return () => { cancelled = true; };
-  }, [activeSessions, now]);
+  }, [activeSessions]);
 
   const createDevice = async (event: FormEvent) => {
     event.preventDefault(); setBusy('create'); setError('');
