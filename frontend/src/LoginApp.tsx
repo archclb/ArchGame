@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Dashboard } from './App';
 import './styles.css';
 
@@ -11,6 +11,24 @@ export default function LoginApp() {
   const [next, setNext] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (!token) return;
+    let active = true;
+    fetch('/api/auth/me', { headers: { Authorization: 'Bearer ' + token } })
+      .then(async r => {
+        if (!r.ok) throw new Error('نشست منقضی شده است');
+        return r.json();
+      })
+      .then(d => { if (active) setMustChange(!!d.mustChangePassword); })
+      .catch(() => {
+        if (active) {
+          localStorage.removeItem('archgame_token');
+          setToken('');
+          setMustChange(false);
+        }
+      });
+    return () => { active = false; };
+  }, [token]);
   const login = async (e: React.FormEvent) => {
     e.preventDefault(); setBusy(true); setError('');
     try {
