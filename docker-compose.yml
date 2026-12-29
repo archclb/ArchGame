@@ -8,6 +8,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    # Host-only maintenance access; application uses Docker's private network.
+    ports:
+      - "127.0.0.1:${DB_PORT:-6969}:5432"
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-archgame} -d ${POSTGRES_DB:-archgame}"]
       interval: 5s
@@ -15,8 +18,7 @@ services:
       retries: 10
 
   api:
-    build:
-      context: ./backend
+    image: ghcr.io/archclb/archgame-api:${ARCHGAME_IMAGE_TAG:-latest}
     restart: unless-stopped
     environment:
       NODE_ENV: production
@@ -32,15 +34,15 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    expose:
-      - "3000"
+    # Host-only diagnostic access; normal browser traffic goes through web.
+    ports:
+      - "127.0.0.1:${API_PORT:-6464}:3000"
 
   web:
-    build:
-      context: ./frontend
+    image: ghcr.io/archclb/archgame-web:${ARCHGAME_IMAGE_TAG:-latest}
     restart: unless-stopped
     ports:
-      - "${WEB_PORT:-8080}:80"
+      - "${WEB_PORT:-5050}:80"
     depends_on:
       - api
 
