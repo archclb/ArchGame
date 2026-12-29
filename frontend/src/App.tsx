@@ -1,10 +1,11 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, CircleDollarSign, Clock3, Gamepad2, Monitor, Plus, RefreshCw, Wifi, X, Play, Square, AlertCircle } from 'lucide-react';
+import { Activity, CircleDollarSign, Clock3, Gamepad2, Monitor, Plus, RefreshCw, Wifi, X, Play, Square, AlertCircle, Coffee } from 'lucide-react';
 
 type Session = {
   id: string; customerName: string | null; startedAt: string; hourlyRateSnapshot: number;
-  status: 'ACTIVE' | 'FINISHED'; addonsAmount: number;
+  status: 'ACTIVE' | 'FINISHED'; addonsAmount: number; addons?: SessionAddon[];
 };
+type SessionAddon = { id: string; name: string; unitPrice: number; quantity: number };
 type Device = {
   id: string; name: string; type: string; hourlyRate: number;
   status: 'AVAILABLE' | 'IN_USE' | 'DISABLED'; sessions: Session[];
@@ -32,6 +33,10 @@ export default function App() {
   const [showAdd, setShowAdd] = useState(false);
   const [starting, setStarting] = useState<Device | null>(null);
   const [customerName, setCustomerName] = useState('');
+  const [addonFor, setAddonFor] = useState<Session | null>(null);
+  const [addonName, setAddonName] = useState('');
+  const [addonPrice, setAddonPrice] = useState('');
+  const [addonQuantity, setAddonQuantity] = useState('1');
   const [name, setName] = useState('');
   const [type, setType] = useState('کامپیوتر');
   const [rate, setRate] = useState('120000');
@@ -72,6 +77,18 @@ export default function App() {
       await api<Session>(`/devices/${starting.id}/sessions`, { method: 'POST', body: JSON.stringify({ customerName }) });
       setStarting(null); setCustomerName(''); await load();
     } catch (e) { setError(e instanceof Error ? e.message : 'شروع جلسه ناموفق بود.'); }
+    finally { setBusy(null); }
+  };
+  const addAddon = async (event: FormEvent) => {
+    event.preventDefault(); if (!addonFor) return;
+    setBusy(addonFor.id); setError('');
+    try {
+      await api<Session>(`/sessions/${addonFor.id}/addons`, {
+        method: 'POST',
+        body: JSON.stringify({ name: addonName, unitPrice: Number(addonPrice), quantity: Number(addonQuantity) }),
+      });
+      setAddonFor(null); setAddonName(''); setAddonPrice(''); setAddonQuantity('1'); await load();
+    } catch (e) { setError(e instanceof Error ? e.message : 'ثبت قلم ناموفق بود.'); }
     finally { setBusy(null); }
   };
   const finish = async (session: Session) => {
@@ -118,6 +135,8 @@ export default function App() {
               {session ? <div className="session-box">
                 <div className="session-row"><span>مشتری</span><b>{session.customerName || 'ثبت نشده'}</b></div>
                 <div className="timer"><Clock3 size={15}/>{duration(elapsed)}</div>
+                {(session.addons || []).length > 0 && <div className="addon-list">{session.addons!.map(item => <div className="session-row" key={item.id}><span>{item.name} × {money(item.quantity)}</span><b>{money(item.unitPrice * item.quantity)}</b></div>)}</div>}
+                <button className="addon-button full" onClick={() => { setAddonFor(session); setAddonName(''); setAddonPrice(''); setAddonQuantity('1'); }}><Coffee size={15}/> افزودن قلم جانبی</button>
                 <div className="session-row"><span>هزینه تا این لحظه</span><b className="amount">{money(quote?.totalAmount ?? 0)} واحد</b></div>
                 <button className="danger full" disabled={busy === session.id} onClick={() => void finish(session)}><Square size={15}/>{busy === session.id ? 'در حال ثبت...' : 'پایان جلسه و تسویه'}</button>
               </div> : <button className="start-button full" disabled={device.status !== 'AVAILABLE'} onClick={() => setStarting(device)}><Play size={15}/> شروع بازی</button>}
@@ -132,6 +151,13 @@ export default function App() {
       <label>نوع دستگاه<select value={type} onChange={e => setType(e.target.value)}><option>کامپیوتر</option><option>پلی‌استیشن ۵</option><option>پلی‌استیشن ۴</option><option>ایکس‌باکس</option><option>سایر</option></select></label>
       <label>تعرفه ساعتی (واحد پول)<input required type="number" min="1" step="1" value={rate} onChange={e => setRate(e.target.value)}/></label>
       <button className="primary full" disabled={busy === 'create'}>{busy === 'create' ? 'در حال ثبت...' : 'ثبت دستگاه'}</button>
+    </form></div>}
+    {addonFor && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setAddonFor(null); }}><form className="modal" onSubmit={addAddon}>
+      <div className="modal-head"><div><h3>افزودن قلم جانبی</h3><p>برای {addonFor.customerName || 'مشتری'} · مبلغ به فاکتور جلسه اضافه می‌شود.</p></div><button type="button" className="icon-button" onClick={() => setAddonFor(null)}><X size={18}/></button></div>
+      <label>شرح قلم<input required autoFocus value={addonName} onChange={e => setAddonName(e.target.value)} placeholder="مثلاً نوشیدنی، خوراکی، دسته اضافه"/></label>
+      <label>مبلغ هر واحد<input required type="number" min="1" step="1" value={addonPrice} onChange={e => setAddonPrice(e.target.value)} placeholder="مبلغ به واحد پول سیستم"/></label>
+      <label>تعداد<input required type="number" min="1" max="1000" step="1" value={addonQuantity} onChange={e => setAddonQuantity(e.target.value)}/></label>
+      <button className="primary full" disabled={busy === addonFor.id}>{busy === addonFor.id ? 'در حال ثبت...' : 'ثبت در صورتحساب'}</button>
     </form></div>}
     {starting && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setStarting(null); }}><form className="modal" onSubmit={start}>
       <div className="modal-head"><div><h3>شروع جلسه</h3><p>{starting.name} · {money(starting.hourlyRate)} واحد در ساعت</p></div><button type="button" className="icon-button" onClick={() => setStarting(null)}><X size={18}/></button></div>
