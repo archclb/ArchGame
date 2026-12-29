@@ -6,10 +6,11 @@ import {
   OnModuleInit,
   UnauthorizedException,
 } from '@nestjs/common';
-import { timingSafeEqual } from 'node:crypto';
-import { createReadStream, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { timingSafeEqual, scryptSync, randomBytes, randomUUID, createCipheriv, createDecipheriv } from 'node:crypto';
+import { createReadStream, createWriteStream, mkdirSync, readdirSync, statSync, unlinkSync, openSync, readSync, closeSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { spawn } from 'node:child_process';
+import { pipeline, finished } from 'node:stream/promises';
 
 type BackupInfo = { name: string; size: number; createdAt: string; kind: 'manual' | 'automatic' | 'safety' };
 
@@ -74,16 +75,20 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
   async restoreBackup(uploadPath: string) {
     if (this.restoreInProgress) throw new BadRequestException('عملیات دیگری در حال اجراست؛ کمی بعد دوباره تلاش کنید.');
     this.restoreInProgress = true;
+    const uploadDumpPath = join('/tmp', `archgame-restore-${randomUUID()}.dump`);
+    const safetyDumpPath = join('/tmp', `archgame-safety-${randomUUID()}.dump`);
     let safetyPath = '';
     let targetRestoreCommitted = false;
     let safetyRestoreCompleted = false;
     try {
-      await this.runCommand('pg_restore', ['--list', uploadPath]);
+      await this.decryptBackup(uploadPath, uploadDumpPath);
+      await this.runCommand('pg_restore', ['--list', uploadDumpPath]);
       safetyPath = await this.createBackupFile('safety');
+      await this.decryptBackup(safetyPath, safetyDumpPath);
       try {
         await this.runCommand('pg_restore', [
           '--clean', '--if-exists', '--single-transaction', '--exit-on-error',
-          '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), uploadPath,
+          '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), uploadDumpPath,
         ]);
         targetRestoreCommitted = true;
         try {
@@ -92,7 +97,7 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
           this.logger.error('Post-restore migrations failed; restoring the safety backup.', migrationError instanceof Error ? migrationError.stack : String(migrationError));
           await this.runCommand('pg_restore', [
             '--clean', '--if-exists', '--single-transaction', '--exit-on-error',
-            '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), safetyPath,
+            '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), safetyDumpPath,
           ]);
           safetyRestoreCompleted = true;
           targetRestoreCommitted = false;
@@ -108,21 +113,27 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
       return { success: true, safetyBackup: basename(safetyPath), message: 'بازیابی با موفقیت انجام شد. برای اطمینان، صفحه را تازه‌سازی کنید.' };
     } finally {
       this.restoreInProgress = false;
-      try { unlinkSync(uploadPath); } catch { /* temporary upload may already be removed */ }
+      for (const path of [uploadPath, uploadDumpPath, safetyDumpPath]) {
+        try { unlinkSync(path); } catch { /* temporary file cleanup */ }
+      }
     }
   }
 
   async createBackupFile(kind: BackupInfo['kind']) {
     mkdirSync(this.directory, { recursive: true });
     const timestamp = new Date().toISOString().replace(/[:.]/g, '-');
-    const fileName = `archgame-${kind}-${timestamp}.dump`;
+    const fileName = `archgame-${kind}-${timestamp}.agbackup`;
     const filePath = join(this.directory, fileName);
+    const dumpPath = join('/tmp', `archgame-export-${randomUUID()}.dump`);
     try {
-      await this.runCommand('pg_dump', ['--format=custom', '--no-owner', '--no-acl', '--file', filePath, '--dbname', this.databaseUrl()]);
+      await this.runCommand('pg_dump', ['--format=custom', '--no-owner', '--no-acl', '--file', dumpPath, '--dbname', this.databaseUrl()]);
+      await this.encryptDump(dumpPath, filePath);
       return filePath;
     } catch (error) {
       try { unlinkSync(filePath); } catch { /* incomplete output cleanup */ }
       throw new BadRequestException('ساخت فایل پشتیبان ناموفق بود. اتصال دیتابیس و فضای دیسک را بررسی کنید.');
+    } finally {
+      try { unlinkSync(dumpPath); } catch { /* temporary dump cleanup */ }
     }
   }
 
@@ -130,6 +141,59 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
     return createReadStream(filePath);
   }
 
+  private backupEncryptionKey(salt: Buffer) {
+    const secret = process.env.BACKUP_ACCESS_KEY;
+    if (!secret) throw new BadRequestException('کلید رمزنگاری بکاپ تنظیم نشده است.');
+    return scryptSync(secret, salt, 32);
+  }
+
+  private async encryptDump(sourcePath: string, destinationPath: string) {
+    const salt = randomBytes(16);
+    const iv = randomBytes(12);
+    const cipher = createCipheriv('aes-256-gcm', this.backupEncryptionKey(salt), iv);
+    const output = createWriteStream(destinationPath);
+    output.write(Buffer.concat([Buffer.from('AGBK1'), salt, iv]));
+    try {
+      await pipeline(createReadStream(sourcePath), cipher, output, { end: false });
+      output.write(cipher.getAuthTag());
+      output.end();
+      await finished(output);
+    } catch (error) {
+      output.destroy();
+      throw error;
+    }
+  }
+
+  private async decryptBackup(sourcePath: string, destinationPath: string) {
+    const info = statSync(sourcePath);
+    const headerLength = 33;
+    const tagLength = 16;
+    if (info.size <= headerLength + tagLength) throw new BadRequestException('فایل بکاپ ناقص یا خالی است.');
+    const fd = openSync(sourcePath, 'r');
+    const header = Buffer.alloc(headerLength);
+    const tag = Buffer.alloc(tagLength);
+    try {
+      if (readSync(fd, header, 0, headerLength, 0) !== headerLength ||
+          readSync(fd, tag, 0, tagLength, info.size - tagLength) !== tagLength) {
+        throw new BadRequestException('ساختار فایل بکاپ معتبر نیست.');
+      }
+    } finally { closeSync(fd); }
+    if (header.subarray(0, 5).toString() !== 'AGBK1') throw new BadRequestException('فرمت فایل پشتیبان ArchGame معتبر نیست.');
+    const salt = header.subarray(5, 21);
+    const iv = header.subarray(21, 33);
+    const decipher = createDecipheriv('aes-256-gcm', this.backupEncryptionKey(salt), iv);
+    decipher.setAuthTag(tag);
+    try {
+      await pipeline(
+        createReadStream(sourcePath, { start: headerLength, end: info.size - tagLength - 1 }),
+        decipher,
+        createWriteStream(destinationPath),
+      );
+    } catch {
+      try { unlinkSync(destinationPath); } catch { /* invalid plaintext cleanup */ }
+      throw new BadRequestException('رمزگشایی فایل ناموفق بود؛ کلید بکاپ اشتباه است یا فایل دستکاری/خراب شده است.');
+    }
+  }
 
   private async runAutomaticBackup() {
     try {
