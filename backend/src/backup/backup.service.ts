@@ -239,10 +239,17 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
       ], { env: process.env, stdio: ['pipe', 'ignore', 'pipe'] });
       let stderr = '';
       client.stderr.on('data', chunk => { stderr += chunk.toString(); });
+      let pendingLine = '';
       const filteredSql = new Transform({
         transform(chunk, _encoding, callback) {
-          const lines = chunk.toString().split(/(?<=\\n)/);
-          callback(null, lines.filter(line => !/^\\s*SET\\s+transaction_timeout\\s*=\\s*0\\s*;\\s*(?:\\r?\\n)?$/i.test(line)).join(''));
+          const parts = (pendingLine + chunk.toString()).split('\\n');
+          pendingLine = parts.pop() || '';
+          const safeLines = parts.filter(line => !/^\\s*SET\\s+transaction_timeout\\s*=\\s*0\\s*;\\s*$/i.test(line));
+          callback(null, safeLines.length ? safeLines.join('\\n') + '\\n' : '');
+        },
+        flush(callback) {
+          if (pendingLine && !/^\\s*SET\\s+transaction_timeout\\s*=\\s*0\\s*;\\s*$/i.test(pendingLine)) callback(null, pendingLine);
+          else callback();
         },
       });
       try {
