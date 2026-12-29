@@ -19,15 +19,29 @@ enum SessionStatus {
   CANCELLED
 }
 
+model DeviceCategory {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  sortOrder Int      @default(0)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  devices   Device[]
+}
+
 model Device {
-  id          String       @id @default(uuid())
-  name        String       @unique
+  id          String          @id @default(uuid())
+  name        String          @unique
   type        String
+  categoryId  String?
+  category    DeviceCategory? @relation(fields: [categoryId], references: [id], onDelete: SetNull)
   hourlyRate  Int
-  status      DeviceStatus @default(AVAILABLE)
-  createdAt   DateTime     @default(now())
-  updatedAt   DateTime     @updatedAt
+  status      DeviceStatus    @default(AVAILABLE)
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
   sessions    Session[]
+
+  @@index([categoryId])
 }
 
 model Session {
@@ -54,9 +68,13 @@ model Addon {
   id        String         @id @default(uuid())
   name      String         @unique
   price     Int
+  category  String         @default("سایر")
+  sortOrder Int            @default(0)
   active    Boolean        @default(true)
   createdAt DateTime       @default(now())
   sessions  SessionAddon[]
+
+  @@index([category, sortOrder])
 }
 
 model SessionAddon {
