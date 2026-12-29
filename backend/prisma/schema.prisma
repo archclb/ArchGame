@@ -90,3 +90,13 @@ model SessionAddon {
 
   @@index([sessionId])
 }
+
+model User {
+  id                String   @id @default(uuid())
+  username          String   @unique
+  passwordHash      String
+  role              String   @default("ADMIN")
+  mustChangePassword Boolean @default(true)
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+}
