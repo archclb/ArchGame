@@ -13,13 +13,13 @@ type BackupStatus = { configured: boolean; automaticEnabled: boolean; retentionD
 const money = (value: number) => new Intl.NumberFormat('fa-IR').format(value);
 const duration = (seconds: number) => [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60].map(v => String(v).padStart(2, '0')).join(':');
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch('/api' + path, { ...init, headers: { 'Content-Type': 'application/json', ...(init?.headers || {}) } });
+  const response = await fetch('/api' + path, { ...init, headers: { 'Content-Type': 'application/json', ...(localStorage.getItem('archgame_token') ? { Authorization: 'Bearer ' + localStorage.getItem('archgame_token') } : {}), ...(init?.headers || {}) } });
   const data = await response.json().catch(() => null);
   if (!response.ok) throw new Error(data?.message || 'ارتباط با سرور ناموفق بود.');
   return data as T;
 }
 
-export default function App() {
+export function Dashboard() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
