@@ -1,0 +1,30 @@
+name: Docker image validation
+
+on:
+  pull_request:
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "docker-compose.yml"
+      - ".github/workflows/docker-build-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  compose-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate Compose configuration
+        run: |
+          cat > .env <<'EOF'
+          POSTGRES_PASSWORD=ci-password
+          DATABASE_URL=postgresql://archgame:ci-password@db:5432/archgame?schema=public
+          BACKUP_ACCESS_KEY=ci-backup-key-not-for-production
+          EOF
+          docker compose config -q
+      - name: Build backend image
+        run: docker build -t archgame-api:ci ./backend
+      - name: Build frontend image
+        run: docker build -t archgame-web:ci ./frontend
