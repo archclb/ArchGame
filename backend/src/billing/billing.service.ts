@@ -45,7 +45,7 @@ export class BillingService {
     if (input.status !== undefined) {
       if (!['AVAILABLE', 'DISABLED'].includes(input.status)) throw new BadRequestException('وضعیت دستگاه نامعتبر است.');
       if (device.status === 'IN_USE') throw new ConflictException('دستگاه در حال استفاده را نمی‌توان غیرفعال کرد.');
-      data.status = input.status;
+      data.status = input.status as Prisma.DeviceUpdateInput['status'];
     }
     try { return await this.prisma.device.update({ where: { id: deviceId }, data }); }
     catch (error) {
@@ -57,7 +57,7 @@ export class BillingService {
   listSessions(search?: string) {
     const term = search?.trim();
     return this.prisma.session.findMany({
-      where: term ? { OR: [{ customerName: { contains: term, mode: 'insensitive' } }, { device: { name: { contains: term, mode: 'insensitive' } } }] } : {},
+      where: term ? { OR: [{ customerName: { contains: term, mode: 'insensitive' } }, { device: { is: { name: { contains: term, mode: 'insensitive' } } } }] } : {},
       orderBy: { startedAt: 'desc' }, take: 200,
       include: { device: { select: { id: true, name: true, type: true } }, addons: true },
     });
