@@ -11,6 +11,7 @@ type Device = {
   status: 'AVAILABLE' | 'IN_USE' | 'DISABLED'; sessions: Session[];
 };
 type Quote = { durationSeconds: number; billableMinutes: number; usageAmount: number; totalAmount: number };
+type HistorySession = Session & { endedAt: string | null; durationSeconds: number | null; usageAmount: number | null; totalAmount: number | null; device: { id: string; name: string; type: string } };
 const money = (value: number) => new Intl.NumberFormat('fa-IR').format(value);
 const duration = (seconds: number) => {
   const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60), s = seconds % 60;
@@ -42,6 +43,9 @@ export default function App() {
   const [rate, setRate] = useState('120000');
   const [quotes, setQuotes] = useState<Record<string, Quote>>({});
   const [now, setNow] = useState(Date.now());
+  const [history, setHistory] = useState<HistorySession[]>([]);
+  const [historySearch, setHistorySearch] = useState('');
+  const [historyOpen, setHistoryOpen] = useState(false);
 
   const load = useCallback(async () => {
     try { setDevices(await api<Device[]>('/devices')); setError(''); }
@@ -65,6 +69,44 @@ export default function App() {
     });
     return () => { cancelled = true; };
   }, [activeSessions]);
+
+  const loadHistory = async (search = historySearch) => {
+    try { setHistory(await api<HistorySession[]>(`/sessions${search.trim() ? `?search=${encodeURIComponent(search.trim())}` : ''}`)); }
+    catch (e) { setError(e instanceof Error ? e.message : 'دریافت تاریخچه ناموفق بود.'); }
+  };
+  const editDevice = async (device: Device) => {
+    const nextName = window.prompt('نام دستگاه', device.name); if (nextName === null) return;
+    const nextType = window.prompt('نوع دستگاه', device.type); if (nextType === null) return;
+    const nextRate = window.prompt('تعرفه ساعتی', String(device.hourlyRate)); if (nextRate === null) return;
+    setBusy(device.id); setError('');
+    try { await api(`/devices/${device.id}`, { method: 'PATCH', body: JSON.stringify({ name: nextName, type: nextType, hourlyRate: Number(nextRate) }) }); await load(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'ویرایش دستگاه ناموفق بود.'); }
+    finally { setBusy(null); }
+  };
+  const toggleDevice = async (device: Device) => {
+    const status = device.status === 'DISABLED' ? 'AVAILABLE' : 'DISABLED';
+    if (!window.confirm(status === 'DISABLED' ? 'این دستگاه غیرفعال شود؟' : 'این دستگاه دوباره فعال شود؟')) return;
+    setBusy(device.id); setError('');
+    try { await api(`/devices/${device.id}`, { method: 'PATCH', body: JSON.stringify({ status }) }); await load(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'تغییر وضعیت دستگاه ناموفق بود.'); }
+    finally { setBusy(null); }
+  };
+  const editAddon = async (session: Session, item: SessionAddon) => {
+    const name = window.prompt('شرح قلم', item.name); if (name === null) return;
+    const unitPrice = window.prompt('قیمت هر واحد', String(item.unitPrice)); if (unitPrice === null) return;
+    const quantity = window.prompt('تعداد', String(item.quantity)); if (quantity === null) return;
+    setBusy(session.id); setError('');
+    try { await api(`/sessions/${session.id}/addons/${item.id}`, { method: 'PATCH', body: JSON.stringify({ name, unitPrice: Number(unitPrice), quantity: Number(quantity) }) }); await load(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'ویرایش قلم ناموفق بود.'); }
+    finally { setBusy(null); }
+  };
+  const removeAddon = async (session: Session, item: SessionAddon) => {
+    if (!window.confirm(`قلم «${item.name}» حذف شود؟`)) return;
+    setBusy(session.id); setError('');
+    try { await api(`/sessions/${session.id}/addons/${item.id}`, { method: 'DELETE' }); await load(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'حذف قلم ناموفق بود.'); }
+    finally { setBusy(null); }
+  };
 
   const createDevice = async (event: FormEvent) => {
     event.preventDefault(); setBusy('create'); setError('');
@@ -133,13 +175,13 @@ export default function App() {
             const elapsed = session ? Math.max(0, Math.floor((now - new Date(session.startedAt).getTime()) / 1000)) : 0;
             const quote = session ? quotes[session.id] : undefined;
             return <article className={`device-card ${session ? 'in-use' : ''}`} key={device.id}>
-              <div className="device-head"><div className="device-symbol"><Monitor size={22}/></div><span className={`status-pill ${session ? 'busy' : 'free'}`}>{session ? 'در حال استفاده' : 'آزاد'}</span></div>
-              <h4>{device.name}</h4><div className="device-type">{device.type}</div>
+              <div className="device-head"><div className="device-symbol"><Monitor size={22}/></div><span className={`status-pill ${session ? 'busy' : device.status === 'DISABLED' ? 'busy' : 'free'}`}>{session ? 'در حال استفاده' : device.status === 'DISABLED' ? 'غیرفعال' : 'آزاد'}</span></div>
+              <h4>{device.name}</h4><div className="device-type">{device.type}</div><div className="device-tools"><button onClick={() => void editDevice(device)} disabled={busy === device.id}>ویرایش</button><button onClick={() => void toggleDevice(device)} disabled={!!session || busy === device.id}>{device.status === 'DISABLED' ? 'فعال‌سازی' : 'غیرفعال‌سازی'}</button></div>
               <div className="device-meta"><span>تعرفه ساعتی</span><b>{money(device.hourlyRate)} <small>واحد</small></b></div>
               {session ? <div className="session-box">
                 <div className="session-row"><span>مشتری</span><b>{session.customerName || 'ثبت نشده'}</b></div>
                 <div className="timer"><Clock3 size={15}/>{duration(elapsed)}</div>
-                {(session.addons || []).length > 0 && <div className="addon-list">{session.addons!.map(item => <div className="session-row" key={item.id}><span>{item.name} × {money(item.quantity)}</span><b>{money(item.unitPrice * item.quantity)}</b></div>)}</div>}
+                {(session.addons || []).length > 0 && <div className="addon-list">{session.addons!.map(item => <div className="session-row" key={item.id}><span>{item.name} × {money(item.quantity)}</span><b>{money(item.unitPrice * item.quantity)}</b><span className="inline-actions"><button onClick={() => void editAddon(session, item)}>ویرایش</button><button onClick={() => void removeAddon(session, item)}>حذف</button></span></div>)}</div>}
                 <button className="addon-button full" onClick={() => { setAddonFor(session); setAddonName(''); setAddonPrice(''); setAddonQuantity('1'); }}><Coffee size={15}/> افزودن قلم جانبی</button>
                 <div className="session-row"><span>هزینه تا این لحظه</span><b className="amount">{money(quote?.totalAmount ?? 0)} واحد</b></div>
                 <button className="danger full" disabled={busy === session.id} onClick={() => void finish(session)}><Square size={15}/>{busy === session.id ? 'در حال ثبت...' : 'پایان جلسه و تسویه'}</button>
@@ -147,6 +189,7 @@ export default function App() {
             </article>;
           })}</div>}
       </section>
+      <section className="devices-panel history-panel"><div className="panel-title"><div><h3>تاریخچه جلسات و فاکتورها</h3><p>آخرین ۲۰۰ جلسه · جستجو بر اساس مشتری یا دستگاه</p></div><button className="primary" onClick={() => { setHistoryOpen(v => !v); if (!historyOpen) void loadHistory(); }}>{historyOpen ? 'بستن تاریخچه' : 'نمایش تاریخچه'}</button></div>{historyOpen && <><div className="history-search"><input value={historySearch} onChange={e => setHistorySearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void loadHistory(); }} placeholder="نام مشتری یا دستگاه..."/><button className="primary" onClick={() => void loadHistory()}>جستجو</button></div><div className="history-table-wrap"><table className="history-table"><thead><tr><th>دستگاه</th><th>مشتری</th><th>شروع</th><th>پایان</th><th>مبلغ نهایی</th><th>وضعیت</th></tr></thead><tbody>{history.map(row => <tr key={row.id}><td>{row.device.name}</td><td>{row.customerName || '—'}</td><td>{new Date(row.startedAt).toLocaleString('fa-IR')}</td><td>{row.endedAt ? new Date(row.endedAt).toLocaleString('fa-IR') : 'در حال اجرا'}</td><td>{row.totalAmount == null ? '—' : money(row.totalAmount)}</td><td>{row.status === 'ACTIVE' ? 'فعال' : row.status === 'FINISHED' ? 'تسویه‌شده' : 'لغوشده'}</td></tr>)}</tbody></table>{history.length === 0 && <p className="history-empty">موردی پیدا نشد.</p>}</div></>}</section>
       <footer><span>ArchGame · نسخه توسعه</span><span>به‌روزرسانی خودکار هر ۱۰ ثانیه</span></footer>
     </section>
     {showAdd && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setShowAdd(false); }}><form className="modal" onSubmit={createDevice}>
