@@ -220,7 +220,7 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
   private readBackups(): BackupInfo[] {
     try {
       return readdirSync(this.directory)
-        .filter(name => /^archgame-(manual|automatic|safety)-.+\.dump$/.test(name))
+        .filter(name => /^archgame-(manual|automatic|safety)-.+\.agbackup$/.test(name))
         .map(name => {
           const info = statSync(join(this.directory, name));
           const kind = name.includes('-manual-') ? 'manual' : name.includes('-safety-') ? 'safety' : 'automatic';
