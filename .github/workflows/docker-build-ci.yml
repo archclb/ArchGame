@@ -22,6 +22,7 @@ jobs:
           POSTGRES_PASSWORD=ci-password
           DATABASE_URL=postgresql://archgame:ci-password@db:5432/archgame?schema=public
           BACKUP_ACCESS_KEY=ci-backup-key-not-for-production
+          AUTH_SECRET=ci-auth-secret-not-for-production
           EOF
           docker compose config -q
       - name: Build backend image
