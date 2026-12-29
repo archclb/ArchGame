@@ -11,9 +11,9 @@ import {
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { diskStorage } from 'multer';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, unlinkSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { Response } from 'express';
+import type { Response } from 'express';
 import { BackupService } from './backup.service';
 
 const uploadDirectory = '/tmp/archgame-uploads';
@@ -53,8 +53,9 @@ export class BackupController {
     @Headers('x-backup-key') key: string | undefined,
     @UploadedFile() file: { path: string; originalname: string; size: number } | undefined,
   ) {
-    this.backup.assertAccessKey(key);
     if (!file) throw new BadRequestException('فایل پشتیبان انتخاب نشده است.');
+    try { this.backup.assertAccessKey(key); }
+    catch (error) { try { unlinkSync(file.path); } catch { /* temporary upload cleanup */ } throw error; }
     return this.backup.restoreBackup(file.path);
   }
 }
