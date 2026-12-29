@@ -70,6 +70,9 @@ POSTGRES_DB=archgame
 POSTGRES_USER=archgame
 POSTGRES_PASSWORD=یک-رمز-قوی-و-طولانی
 DATABASE_URL=postgresql://archgame:یک-رمز-قوی-و-طولانی@db:5432/archgame?schema=public
+BACKUP_ACCESS_KEY=یک-کلید-تصادفی-طولانی-و-محرمانه
+BACKUP_AUTO_ENABLED=true
+BACKUP_RETENTION_DAYS=30
 WEB_PORT=8080
 ```
 اگر رمز شامل کاراکترهای رزروشده URL مانند `@`, `/`, `:`, `#` یا فاصله است، آن را در DATABASE_URL به‌درستی URL-encode کنید. ساده‌ترین راه، انتخاب رمز تصادفی با حروف و اعداد و بدون این کاراکترهاست.
@@ -148,7 +151,7 @@ POSTGRES_PASSWORD=یک-رمز-قوی-و-طولانی
 DATABASE_URL=postgresql://archgame:یک-رمز-قوی-و-طولانی@db:5432/archgame?schema=public
 WEB_PORT=8080
 ```
-در فایل واقعی، رمز نمونه را جایگزین کنید. فایل `.env` را در اختیار دیگران قرار ندهید و در Git commit نکنید.
+در فایل واقعی، رمز دیتابیس و کلید بکاپ را با مقادیر تصادفی و طولانی جایگزین کنید. فایل `.env` را در اختیار دیگران قرار ندهید و در Git commit نکنید. کلید بکاپ را محرمانه نگه دارید؛ دسترسی به بکاپ و بازیابی بدون آن ممکن نیست.
 
 ### ۴. راه‌اندازی سرویس
 در PowerShell و ریشه پوشه پروژه:
