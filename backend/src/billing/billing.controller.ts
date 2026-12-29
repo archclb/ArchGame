@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Post } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query } from '@nestjs/common';
 import { BillingService } from './billing.service';
 
 @Controller()
@@ -13,6 +13,26 @@ export class BillingController {
   @Post('devices')
   createDevice(@Body() body: { name?: string; type?: string; hourlyRate?: number } = {}) {
     return this.billing.createDevice(body);
+  }
+
+  @Patch('devices/:deviceId')
+  updateDevice(@Param('deviceId') deviceId: string, @Body() body: { name?: string; type?: string; hourlyRate?: number; status?: 'AVAILABLE' | 'DISABLED' } = {}) {
+    return this.billing.updateDevice(deviceId, body);
+  }
+
+  @Get('sessions')
+  listSessions(@Query('search') search?: string) {
+    return this.billing.listSessions(search);
+  }
+
+  @Patch('sessions/:sessionId/addons/:addonId')
+  updateSessionAddon(@Param('sessionId') sessionId: string, @Param('addonId') addonId: string, @Body() body: { name?: string; unitPrice?: number; quantity?: number } = {}) {
+    return this.billing.updateSessionAddon(sessionId, addonId, body);
+  }
+
+  @Delete('sessions/:sessionId/addons/:addonId')
+  deleteSessionAddon(@Param('sessionId') sessionId: string, @Param('addonId') addonId: string) {
+    return this.billing.deleteSessionAddon(sessionId, addonId);
   }
 
   @Post('devices/:deviceId/sessions')
