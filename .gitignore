@@ -5,3 +5,6 @@ dist
 .DS_Store
 coverage
 backend/prisma/*.db
+
+# Runtime database backup files (never commit customer/session data)
+backups/

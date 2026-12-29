@@ -1,5 +1,5 @@
 import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
-import { Activity, CircleDollarSign, Clock3, Gamepad2, Monitor, Plus, RefreshCw, Wifi, X, Play, Square, AlertCircle, Coffee, Tags, Package, Pencil, Power } from 'lucide-react';
+import { Activity, CircleDollarSign, Clock3, Gamepad2, Monitor, Plus, RefreshCw, Wifi, X, Play, Square, AlertCircle, Coffee, Tags, Package, Pencil, Power, Database, Download, Upload, ShieldCheck, AlertTriangle } from 'lucide-react';
 
 type Category = { id: string; name: string; sortOrder: number; active: boolean; _count?: { devices: number } };
 type CatalogItem = { id: string; name: string; price: number; category: string; sortOrder: number; active: boolean };
@@ -8,6 +8,8 @@ type Session = { id: string; customerName: string | null; startedAt: string; hou
 type Device = { id: string; name: string; type: string; categoryId: string | null; category?: Category | null; hourlyRate: number; status: 'AVAILABLE' | 'IN_USE' | 'DISABLED'; sessions: Session[] };
 type Quote = { durationSeconds: number; billableMinutes: number; usageAmount: number; totalAmount: number };
 type HistorySession = Session & { endedAt: string | null; durationSeconds: number | null; usageAmount: number | null; totalAmount: number | null; device: { id: string; name: string; type: string } };
+type BackupInfo = { name: string; size: number; createdAt: string; kind: 'manual' | 'automatic' | 'safety' };
+type BackupStatus = { configured: boolean; automaticEnabled: boolean; retentionDays: number; backups: BackupInfo[] };
 const money = (value: number) => new Intl.NumberFormat('fa-IR').format(value);
 const duration = (seconds: number) => [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60].map(v => String(v).padStart(2, '0')).join(':');
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
@@ -45,6 +47,10 @@ export default function App() {
   const [historySearch, setHistorySearch] = useState('');
   const [historyOpen, setHistoryOpen] = useState(false);
   const [deviceSearch, setDeviceSearch] = useState('');
+  const [backupKey, setBackupKey] = useState('');
+  const [backupStatus, setBackupStatus] = useState<BackupStatus | null>(null);
+  const [backupFile, setBackupFile] = useState<File | null>(null);
+  const [backupBusy, setBackupBusy] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -180,6 +186,51 @@ export default function App() {
     finally { setBusy(null); }
   };
 
+  const loadBackupStatus = async () => {
+    if (!backupKey.trim()) { setError('ابتدا کلید دسترسی بکاپ را وارد کنید.'); return; }
+    setBackupBusy(true); setError('');
+    try {
+      const response = await fetch('/api/backup/status', { headers: { 'X-Backup-Key': backupKey } });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.message || 'دریافت وضعیت بکاپ ناموفق بود.');
+      setBackupStatus(data as BackupStatus);
+    } catch (e) { setError(e instanceof Error ? e.message : 'دریافت وضعیت بکاپ ناموفق بود.'); }
+    finally { setBackupBusy(false); }
+  };
+
+  const downloadBackup = async () => {
+    if (!backupKey.trim()) { setError('ابتدا کلید دسترسی بکاپ را وارد کنید.'); return; }
+    setBackupBusy(true); setError('');
+    try {
+      const response = await fetch('/api/backup/download', { headers: { 'X-Backup-Key': backupKey } });
+      if (!response.ok) { const data = await response.json().catch(() => null); throw new Error(data?.message || 'ساخت بکاپ ناموفق بود.'); }
+      const blob = await response.blob();
+      const disposition = response.headers.get('Content-Disposition') || '';
+      const filename = disposition.match(/filename="([^"]+)"/)?.[1] || ('archgame-backup-' + new Date().toISOString().slice(0, 10) + '.dump');
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement('a'); anchor.href = url; anchor.download = filename; document.body.appendChild(anchor); anchor.click(); anchor.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      await loadBackupStatus();
+    } catch (e) { setError(e instanceof Error ? e.message : 'ساخت بکاپ ناموفق بود.'); }
+    finally { setBackupBusy(false); }
+  };
+
+  const restoreBackup = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!backupKey.trim()) { setError('ابتدا کلید دسترسی بکاپ را وارد کنید.'); return; }
+    if (!backupFile) { setError('فایل بکاپ را انتخاب کنید.'); return; }
+    if (!window.confirm('هشدار: اطلاعات فعلی دیتابیس با محتوای فایل بکاپ جایگزین می‌شود. قبل از بازیابی یک بکاپ ایمنی خودکار گرفته خواهد شد. ادامه می‌دهید؟')) return;
+    setBackupBusy(true); setError('');
+    try {
+      const form = new FormData(); form.append('file', backupFile);
+      const response = await fetch('/api/backup/restore', { method: 'POST', headers: { 'X-Backup-Key': backupKey }, body: form });
+      const data = await response.json().catch(() => null);
+      if (!response.ok) throw new Error(data?.message || 'بازیابی بکاپ ناموفق بود.');
+      setBackupFile(null);
+      window.alert(data.message + ' فایل ایمنی: ' + data.safetyBackup);
+      await load(); await loadBackupStatus();
+    } catch (e) { setError(e instanceof Error ? e.message : 'بازیابی بکاپ ناموفق بود.'); }
+    finally { setBackupBusy(false); }
+  };
   const activeCount = activeSessions.length;
   const totalRate = devices.filter(d => d.status !== 'DISABLED').reduce((sum, d) => sum + d.hourlyRate, 0);
   const filteredDevices = devices.filter(d => `${d.name} ${d.category?.name || d.type}`.toLowerCase().includes(deviceSearch.toLowerCase()));
@@ -196,6 +247,7 @@ export default function App() {
       <a className="nav-item" href="#devices"><Monitor size={18}/> دستگاه‌ها</a>
       <a className="nav-item" href="#categories"><Tags size={18}/> دسته‌بندی‌ها</a>
       <a className="nav-item" href="#catalog"><Package size={18}/> آیتم‌ها و قیمت‌ها</a>
+      <a className="nav-item" href="#backup"><Database size={18}/> پشتیبان‌گیری</a>
       <div className="sidebar-bottom"><span className="online-dot"/> شبکه داخلی فعال</div>
     </aside>
     <section className="content">
@@ -230,8 +282,21 @@ export default function App() {
         <div className="management-list">{catalog.map(item => <div className="management-row" key={item.id}><div><b>{item.name}</b><small>{item.category} · {money(item.price)} واحد · ترتیب {item.sortOrder}</small></div><span className={item.active ? 'catalog-active' : 'catalog-inactive'}>{item.active ? 'فعال' : 'غیرفعال'}</span><button onClick={() => void editCatalogItem(item)}><Pencil size={14}/> ویرایش</button><button onClick={() => void toggleCatalogItem(item)} disabled={busy === item.id}><Power size={14}/>{item.active ? 'غیرفعال' : 'فعال‌سازی'}</button></div>)}</div>
       </section>
 
+      <section className="devices-panel backup-panel" id="backup">
+        <div className="panel-title"><div><h3><Database size={18}/> پشتیبان‌گیری و بازیابی</h3><p>انتقال امن اطلاعات ArchGame بین سیستم‌ها و نگهداری نسخه‌های پشتیبان</p></div><span className="count-pill">PostgreSQL</span></div>
+        <div className="backup-warning"><ShieldCheck size={18}/><span>بازیابی، اطلاعات دیتابیس فعلی را جایگزین می‌کند. قبل از آن برنامه به‌صورت خودکار یک بکاپ ایمنی می‌سازد و بازیابی در یک تراکنش انجام می‌شود.</span></div>
+        <div className="backup-key-row"><label>کلید دسترسی بکاپ<input type="password" autoComplete="off" value={backupKey} onChange={e => setBackupKey(e.target.value)} placeholder="مقدار BACKUP_ACCESS_KEY از فایل .env"/></label><button className="primary" onClick={() => void loadBackupStatus()} disabled={backupBusy}><RefreshCw size={15}/> بررسی وضعیت</button></div>
+        <div className="backup-actions">
+          <article className="backup-action-card"><div className="backup-action-icon"><Download size={21}/></div><div><b>ساخت و دانلود بکاپ</b><p>یک فایل کامل از دیتابیس فعلی ایجاد و روی همین سیستم دانلود می‌شود.</p></div><button className="primary" onClick={() => void downloadBackup()} disabled={backupBusy || !backupKey.trim()}>{backupBusy ? "در حال انجام..." : "ایجاد بکاپ"}</button></article>
+          <form className="backup-action-card" onSubmit={restoreBackup}><div className="backup-action-icon"><Upload size={21}/></div><div className="backup-upload-fields"><b>بازیابی از فایل بکاپ</b><p>فایل رمزنگاری‌شده ArchGame با پسوند .agbackup را انتخاب کنید.</p><input type="file" accept=".agbackup,application/octet-stream" onChange={e => setBackupFile(e.target.files?.[0] || null)}/>{backupFile && <small>{backupFile.name} · {(backupFile.size / 1024 / 1024).toFixed(2)} MB</small>}</div><button className="danger" type="submit" disabled={backupBusy || !backupFile || !backupKey.trim()}>{backupBusy ? "در حال بازیابی..." : "بررسی و بازیابی"}</button></form>
+        </div>
+        {backupStatus && <div className="backup-status"><div className="panel-title"><div><h4>وضعیت نسخه‌های پشتیبان</h4><p>بکاپ خودکار: {backupStatus.automaticEnabled ? "فعال · هر روز ساعت ۲ بامداد" : "غیرفعال"} · نگهداری: {backupStatus.retentionDays} روز</p></div><span className="catalog-active">{backupStatus.backups.length} فایل</span></div>
+          {backupStatus.backups.length ? <div className="management-list">{backupStatus.backups.map(item => <div className="management-row" key={item.name}><div><b>{item.kind === "safety" ? "بکاپ ایمنی قبل از بازیابی" : item.kind === "automatic" ? "بکاپ خودکار" : "بکاپ دستی"}</b><small>{item.name} · {(item.size / 1024 / 1024).toFixed(2)} MB · {new Date(item.createdAt).toLocaleString("fa-IR")}</small></div><span className="catalog-active">موجود</span></div>)}</div> : <p className="history-empty">هنوز فایلی در پوشه بکاپ ثبت نشده است.</p>}
+        </div>}
+        <p className="backup-footnote"><AlertTriangle size={14}/> کلید BACKUP_ACCESS_KEY هم دسترسی و هم رمزگشایی فایل را کنترل می‌کند؛ همان کلید باید روی سیستم مقصد نیز تنظیم شود. فایل بکاپ را در مکانی جدا از کامپیوتر سرور نیز نگه دارید؛ بکاپ روی همان دیسک به‌تنهایی در برابر خرابی دیسک کافی نیست.</p>
+      </section>
       <section className="devices-panel history-panel"><div className="panel-title"><div><h3>تاریخچه جلسات و فاکتورها</h3><p>آخرین ۲۰۰ جلسه · جستجو بر اساس مشتری یا دستگاه</p></div><button className="primary" onClick={() => { setHistoryOpen(v => !v); if (!historyOpen) void loadHistory(); }}>{historyOpen ? 'بستن تاریخچه' : 'نمایش تاریخچه'}</button></div>{historyOpen && <><div className="history-search"><input value={historySearch} onChange={e => setHistorySearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void loadHistory(); }} placeholder="نام مشتری یا دستگاه..."/><button className="primary" onClick={() => void loadHistory()}>جستجو</button></div><div className="history-table-wrap"><table className="history-table"><thead><tr><th>دستگاه</th><th>مشتری</th><th>شروع</th><th>پایان</th><th>مبلغ نهایی</th><th>وضعیت</th></tr></thead><tbody>{history.map(row => <tr key={row.id}><td>{row.device.name}</td><td>{row.customerName || '—'}</td><td>{new Date(row.startedAt).toLocaleString('fa-IR')}</td><td>{row.endedAt ? new Date(row.endedAt).toLocaleString('fa-IR') : 'در حال اجرا'}</td><td>{row.totalAmount == null ? '—' : money(row.totalAmount)}</td><td>{row.status === 'ACTIVE' ? 'فعال' : row.status === 'FINISHED' ? 'تسویه‌شده' : 'لغوشده'}</td></tr>)}</tbody></table>{history.length === 0 && <p className="history-empty">موردی پیدا نشد.</p>}</div></>}</section>
-      <footer><span>ArchGame · نسخه مدیریت دسته‌ها و آیتم‌ها</span><span>به‌روزرسانی خودکار هر ۱۰ ثانیه</span></footer>
+      <footer><span>ArchGame · مدیریت گیم‌نت و پشتیبان‌گیری</span><span>به‌روزرسانی خودکار هر ۱۰ ثانیه</span></footer>
     </section>
 
     {showAdd && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setShowAdd(false); }}><form className="modal" onSubmit={createDevice}><div className="modal-head"><div><h3>افزودن دستگاه</h3><p>دستگاه را در دسته مناسب قرار بده.</p></div><button type="button" className="icon-button" onClick={() => setShowAdd(false)}><X size={18}/></button></div><label>نام دستگاه<input required autoFocus value={name} onChange={e => setName(e.target.value)} placeholder="مثلاً PC-01"/></label><label>دسته دستگاه<select required value={categoryId} onChange={e => setCategoryId(e.target.value)}><option value="">انتخاب دسته</option>{categories.filter(c => c.active).map(c => <option key={c.id} value={c.id}>{c.name}</option>)}</select></label><label>تعرفه ساعتی<input required type="number" min="1" step="1" value={rate} onChange={e => setRate(e.target.value)}/></label><button className="primary full" disabled={busy === 'create' || !categoryId}>{busy === 'create' ? 'در حال ثبت...' : 'ثبت دستگاه'}</button></form></div>}
