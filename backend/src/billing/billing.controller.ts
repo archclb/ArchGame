@@ -11,14 +11,14 @@ export class BillingController {
   }
 
   @Post('devices')
-  createDevice(@Body() body: { name?: string; type?: string; hourlyRate?: number }) {
+  createDevice(@Body() body: { name?: string; type?: string; hourlyRate?: number } = {}) {
     return this.billing.createDevice(body);
   }
 
   @Post('devices/:deviceId/sessions')
   startSession(
     @Param('deviceId') deviceId: string,
-    @Body() body: { customerName?: string },
+    @Body() body: { customerName?: string } = {},
   ) {
     return this.billing.startSession(deviceId, body.customerName);
   }
