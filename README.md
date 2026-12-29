@@ -16,12 +16,59 @@
 - پشتیبان‌گیری دستی و خودکار روزانه، فایل رمزنگاری‌شده AES-256-GCM و بازیابی تراکنشی با بکاپ ایمنی
 - پایگاه داده PostgreSQL با نگهداری داده‌ها در volume داکر
 
+## استقرار پیشنهادی روی سرور لینوکس با ایمیج آماده
+
+روش پیشنهادی production این است که GitHub Actions ایمیج‌های Backend و Frontend را بسازد و در GitHub Container Registry (GHCR) منتشر کند. سرور فقط ایمیج‌ها را pull می‌کند؛ روی سرور نیازی به Git، Node.js یا build کردن سورس نیست.
+
+پس از merge شدن تغییرات به `main`، منتظر موفقیت workflow **Publish Docker images** بمانید. سپس روی سرور:
+
+```bash
+mkdir -p ~/archgame && cd ~/archgame
+# فایل docker-compose.yml را از شاخه main دریافت کنید:
+curl -fsSLo docker-compose.yml https://raw.githubusercontent.com/archclb/ArchGame/main/docker-compose.yml
+curl -fsSLo .env.example https://raw.githubusercontent.com/archclb/ArchGame/main/.env.example
+cp .env.example .env
+nano .env
+```
+
+در `.env` حتماً رمز دیتابیس و `BACKUP_ACCESS_KEY` را با مقادیر تصادفی و محرمانه جایگزین کنید. مقدار رمز داخل `DATABASE_URL` باید با `POSTGRES_PASSWORD` یکسان باشد. سپس:
+
+```bash
+mkdir -p backups
+docker compose pull
+docker compose up -d
+docker compose ps
+docker compose logs --tail=100 api
+```
+
+پنل در `http://IP-SERVER:5050` در دسترس است. پورت‌های 6464 (API) و 6969 (PostgreSQL) فقط روی localhost سرور bind شده‌اند و برای کلاینت‌ها لازم نیستند. دیتابیس داخل شبکه Docker با نام سرویس `db` و پورت داخلی 5432 در دسترس API است.
+
+قبل از انتخاب این پورت‌ها، بررسی کنید که روی سرور آزاد باشند:
+
+```bash
+sudo ss -ltnp | grep -E ':(5050|6464|6969)\\b' || true
+```
+
+اگر یکی از آن‌ها اشغال است، مقدار متناظر `WEB_PORT`, `API_PORT` یا `DB_PORT` را در `.env` عوض کنید. فقط پورت 5050 را در فایروال برای IPها یا شبکه موردنیاز باز کنید؛ 6464 و 6969 را عمومی نکنید.
+
+برای آپدیت نسخه، پس از انتشار image جدید:
+
+```bash
+docker compose pull
+docker compose up -d
+docker image prune -f
+```
+
+داده PostgreSQL در volume دائمی `postgres_data` و فایل‌های بکاپ در پوشه `./backups` می‌مانند. از `docker compose down -v` استفاده نکنید؛ این دستور volume دیتابیس را حذف می‌کند. برای بازگشت به نسخه مشخص، مقدار `ARCHGAME_IMAGE_TAG` را در `.env` به SHA همان commit تغییر دهید و دوباره pull/up کنید.
+
 ## معماری و پورت‌ها
 - Frontend: React + TypeScript + Vite، خروجی Nginx
 - Backend: NestJS + Prisma
 - Database: PostgreSQL 16
-- تنها پورت منتشرشده روی میزبان: `8080` (پنل و API از مسیر یکسان)
-- مسیر API: `/api`
+- پنل وب: پورت میزبان `5050` (قابل تغییر با `WEB_PORT`)
+- API: پورت میزبان `6464` فقط روی `127.0.0.1` (قابل تغییر با `API_PORT`)
+- PostgreSQL: پورت میزبان `6969` فقط روی `127.0.0.1` (قابل تغییر با `DB_PORT`)
+- مسیر API از مرورگر: `/api` از طریق پنل وب؛ API و دیتابیس به اینترنت منتشر نمی‌شوند.
 
 ## قانون محاسبه
 - هر دقیقه شروع‌شده کامل محاسبه می‌شود: `billableMinutes = ceil(elapsedSeconds / 60)`
@@ -75,19 +122,19 @@ BACKUP_ACCESS_KEY=یک-کلید-تصادفی-طولانی-و-محرمانه
 BACKUP_AUTO_ENABLED=true
 BACKUP_RETENTION_DAYS=30
 TZ=UTC
-WEB_PORT=8080
+WEB_PORT=5050
 ```
 اگر رمز شامل کاراکترهای رزروشده URL مانند `@`, `/`, `:`, `#` یا فاصله است، آن را در DATABASE_URL به‌درستی URL-encode کنید. ساده‌ترین راه، انتخاب رمز تصادفی با حروف و اعداد و بدون این کاراکترهاست.
 
 ### اجرا
 از ریشه پروژه:
 ```bash
-docker compose up --build -d
+docker compose pull && docker compose up -d
 docker compose ps
 docker compose logs -f api
 ```
 در مرورگر باز کنید:
-- روی همان سیستم: http://localhost:8080
+- روی همان سیستم: http://localhost:5050
 - API health: http://localhost:8080/api/health
 
 برای توقف:
@@ -122,7 +169,7 @@ npm run build
 
 ## بخش دوم: اجرای ویندوز بدون نصب هیچ پیش‌نیازی (روش پیشنهادی)
 
-اگر هدفتان این است که روی کامپیوترهای Windows هیچ برنامه یا پیش‌نیازی نصب نکنید، لازم نیست سرور را به ویندوز منتقل کنید. ArchGame را روی همان سرور Ubuntu فعلی اجرا نگه دارید و در هر کامپیوتر ویندوزی فقط مرورگر را باز کنید و آدرس `http://IP-سرور-اوبونتو:8080` را وارد کنید. روی کلاینت‌های ویندوزی **هیچ نیازی به نصب Docker، Git، Node.js، WSL یا خود ArchGame نیست**؛ فقط باید در شبکه LAN به سرور دسترسی داشته باشند.
+اگر هدفتان این است که روی کامپیوترهای Windows هیچ برنامه یا پیش‌نیازی نصب نکنید، لازم نیست سرور را به ویندوز منتقل کنید. ArchGame را روی همان سرور Ubuntu فعلی اجرا نگه دارید و در هر کامپیوتر ویندوزی فقط مرورگر را باز کنید و آدرس `http://IP-سرور-اوبونتو:5050` را وارد کنید. روی کلاینت‌های ویندوزی **هیچ نیازی به نصب Docker، Git، Node.js، WSL یا خود ArchGame نیست**؛ فقط باید در شبکه LAN به سرور دسترسی داشته باشند.
 
 برای این روش، پورت TCP شماره `8080` را در فایروال Ubuntu فقط برای شبکه داخلی مجاز کنید و روی روتر Port Forwarding انجام ندهید. اگر اطلاعات فعلی‌تان روی Ubuntu است، با همین روش حتی نیازی به انتقال دیتابیس هم ندارید.
 
@@ -181,14 +228,14 @@ docker compose logs -f api
 1. IP داخلی سرور را با دستور `ipconfig` پیدا کنید (IPv4 کارت شبکه LAN).
 2. Windows Defender Firewall with Advanced Security را باز کنید.
 3. یک Inbound Rule از نوع Port بسازید.
-4. TCP و پورت محلی `8080` را انتخاب کنید.
+4. TCP و پورت محلی `5050` را انتخاب کنید.
 5. فقط Allow the connection را برای پروفایل **Private** فعال کنید؛ برای Public فعال نکنید.
 6. در Scope، در صورت امکان فقط subnet شبکه گیم‌نت را مجاز کنید.
 7. از یک کلاینت داخل همان LAN مرورگر را باز کنید و بروید به:
-   `http://192.168.1.10:8080`
+   `http://192.168.1.10:5050`
    به‌جای IP نمونه، IPv4 واقعی سرور را وارد کنید.
 
-اگر صفحه باز نشد، ابتدا مطمئن شوید کلاینت و سرور در یک شبکه هستند، Docker Desktop روشن است و `docker compose ps` سرویس web را در حال اجرا نشان می‌دهد. سپس Rule فایروال و پورت 8080 را بررسی کنید.
+اگر صفحه باز نشد، ابتدا مطمئن شوید کلاینت و سرور در یک شبکه هستند، Docker Desktop روشن است و `docker compose ps` سرویس web را در حال اجرا نشان می‌دهد. سپس Rule فایروال و پورت 5050 را بررسی کنید.
 
 ### ۶. شروع خودکار و نگهداری
 - Docker Desktop را طوری تنظیم کنید که با ورود ویندوز اجرا شود.
