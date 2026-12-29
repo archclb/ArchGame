@@ -67,6 +67,8 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
     if (this.restoreInProgress) throw new BadRequestException('عملیات دیگری در حال اجراست؛ کمی بعد دوباره تلاش کنید.');
     this.restoreInProgress = true;
     let safetyPath = '';
+    let targetRestoreCommitted = false;
+    let safetyRestoreCompleted = false;
     try {
       await this.runCommand('pg_restore', ['--list', uploadPath]);
       safetyPath = await this.createBackupFile('safety');
@@ -75,6 +77,7 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
           '--clean', '--if-exists', '--single-transaction', '--exit-on-error',
           '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), uploadPath,
         ]);
+        targetRestoreCommitted = true;
         try {
           await this.runCommand('npx', ['prisma', 'migrate', 'deploy']);
         } catch (migrationError) {
@@ -83,11 +86,16 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
             '--clean', '--if-exists', '--single-transaction', '--exit-on-error',
             '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), safetyPath,
           ]);
+          safetyRestoreCompleted = true;
+          targetRestoreCommitted = false;
           throw new Error('Migration failed; the pre-restore safety backup was restored.');
         }
       } catch (error) {
         this.logger.error('Restore failed; transaction rollback or safety restore was attempted.', error instanceof Error ? error.stack : String(error));
-        throw new BadRequestException(`بازیابی انجام نشد و دیتابیس قبلی بازیابی شد. بکاپ ایمنی: ${basename(safetyPath)}`);
+        const detail = targetRestoreCommitted && !safetyRestoreCompleted
+          ? 'مهاجرت پس از بازیابی شکست خورد و بازگردانی بکاپ ایمنی نیز کامل نشد؛ برای بازیابی دستی از فایل ایمنی استفاده کنید.'
+          : 'بازیابی انجام نشد؛ تراکنش برگشت خورد یا بکاپ ایمنی بازگردانده شد.';
+        throw new BadRequestException(`${detail} فایل ایمنی: ${basename(safetyPath)}`);
       }
       return { success: true, safetyBackup: basename(safetyPath), message: 'بازیابی با موفقیت انجام شد. برای اطمینان، صفحه را تازه‌سازی کنید.' };
     } finally {
