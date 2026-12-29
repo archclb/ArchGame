@@ -57,7 +57,11 @@ export default function App() {
     Promise.all(activeSessions.map(async s => {
       try { return [s.id, await api<Quote>(`/sessions/${s.id}/quote`)] as const; } catch { return null; }
     })).then(results => {
-      if (!cancelled) {\n        const next: Record<string, Quote> = {};\n        for (const item of results) if (item) next[item[0]] = item[1];\n        setQuotes(old => ({ ...old, ...next }));\n      }
+      if (!cancelled) {
+        const next: Record<string, Quote> = {};
+        for (const item of results) if (item) next[item[0]] = item[1];
+        setQuotes(old => ({ ...old, ...next }));
+      }
     });
     return () => { cancelled = true; };
   }, [activeSessions]);
