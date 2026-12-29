@@ -11,6 +11,7 @@ import { createReadStream, createWriteStream, mkdirSync, readdirSync, statSync, 
 import { join, basename } from 'node:path';
 import { spawn } from 'node:child_process';
 import { pipeline, finished } from 'node:stream/promises';
+import { Transform } from 'node:stream';
 
 type BackupInfo = { name: string; size: number; createdAt: string; kind: 'manual' | 'automatic' | 'safety' };
 
@@ -86,19 +87,13 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
       safetyPath = await this.createBackupFile('safety');
       await this.decryptBackup(safetyPath, safetyDumpPath);
       try {
-        await this.runCommand('pg_restore', [
-          '--clean', '--if-exists', '--single-transaction', '--exit-on-error',
-          '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), uploadDumpPath,
-        ]);
+        await this.restoreDump(uploadDumpPath);
         targetRestoreCommitted = true;
         try {
           await this.runCommand('npx', ['prisma', 'migrate', 'deploy']);
         } catch (migrationError) {
           this.logger.error('Post-restore migrations failed; restoring the safety backup.', migrationError instanceof Error ? migrationError.stack : String(migrationError));
-          await this.runCommand('pg_restore', [
-            '--clean', '--if-exists', '--single-transaction', '--exit-on-error',
-            '--no-owner', '--no-acl', '--dbname', this.databaseUrl(), safetyDumpPath,
-          ]);
+          await this.restoreDump(safetyDumpPath);
           safetyRestoreCompleted = true;
           targetRestoreCommitted = false;
           throw new Error('Migration failed; the pre-restore safety backup was restored.');
@@ -227,6 +222,43 @@ export class BackupService implements OnModuleInit, OnModuleDestroy {
           return { name, size: info.size, createdAt: info.mtime.toISOString(), kind };
         });
     } catch { return []; }
+  }
+
+  private async restoreDump(dumpPath: string) {
+    const sqlPath = join('/tmp', `archgame-restore-${randomUUID()}.sql`);
+    try {
+      // pg_restore 19 emits SET transaction_timeout, which PostgreSQL 16 does not support.
+      // Export SQL first, remove only that version-specific SET, then apply atomically via psql.
+      await this.runCommand('pg_restore', [
+        '--clean', '--if-exists', '--exit-on-error', '--no-owner', '--no-acl',
+        '--file', sqlPath, dumpPath,
+      ]);
+      const client = spawn('psql', [
+        '--single-transaction', '--set', 'ON_ERROR_STOP=1',
+        '--dbname', this.databaseUrl(),
+      ], { env: process.env, stdio: ['pipe', 'ignore', 'pipe'] });
+      let stderr = '';
+      client.stderr.on('data', chunk => { stderr += chunk.toString(); });
+      const filteredSql = new Transform({
+        transform(chunk, _encoding, callback) {
+          const lines = chunk.toString().split(/(?<=\\n)/);
+          callback(null, lines.filter(line => !/^\\s*SET\\s+transaction_timeout\\s*=\\s*0\\s*;\\s*(?:\\r?\\n)?$/i.test(line)).join(''));
+        },
+      });
+      try {
+        await pipeline(createReadStream(sqlPath), filteredSql, client.stdin);
+      } catch (error) {
+        client.kill();
+        throw error;
+      }
+      const code: number | null = await new Promise((resolve, reject) => {
+        client.once('error', reject);
+        client.once('close', resolve);
+      });
+      if (code !== 0) throw new Error(`psql exited with code ${code}: ${stderr.slice(-4000)}`);
+    } finally {
+      try { unlinkSync(sqlPath); } catch { /* temporary SQL cleanup */ }
+    }
   }
 
   private databaseUrl() {
