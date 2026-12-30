@@ -117,3 +117,12 @@ model Sale {
   @@index([createdAt])
   @@index([invoiceId])
 }
+
+model AddonCategory {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  sortOrder Int      @default(0)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
