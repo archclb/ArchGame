@@ -99,6 +99,7 @@ model User {
   passwordHash      String
   role              String   @default("ADMIN")
   mustChangePassword Boolean @default(true)
+  tokenVersion      Int      @default(0)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
 }
