@@ -14,6 +14,12 @@ export class BillingController {
   @Patch('device-categories/:categoryId')
   updateDeviceCategory(@Param('categoryId') categoryId: string, @Body() body: { name?: string; sortOrder?: number; active?: boolean } = {}) { return this.billing.updateDeviceCategory(categoryId, body); }
 
+  @Get('addon-categories')
+  listAddonCategories() { return this.billing.listAddonCategories(); }
+
+  @Post('addon-categories')
+  createAddonCategory(@Body() body: { name?: string; sortOrder?: number } = {}) { return this.billing.createAddonCategory(body); }
+
   @Get('addons')
   listAddons(@Query('includeInactive') includeInactive?: string) { return this.billing.listAddons(includeInactive !== 'false'); }
 
