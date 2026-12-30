@@ -279,11 +279,16 @@ export class BillingService {
 
   async listDailySales(day?: string) {
     const date = day || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(new Date());
-    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) throw new BadRequestException('تاریخ باید به شکل YYYY-MM-DD باشد.');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw new BadRequestException('تاریخ باید به شکل YYYY-MM-DD باشد.');
     const start = new Date(date + 'T00:00:00+03:30');
     const end = new Date(start.getTime() + 86400000);
-    const sales = await this.prisma.sale.findMany({ where: { createdAt: { gte: start, lt: end } }, orderBy: { createdAt: 'desc' } });
-    return { date, timezone: 'Asia/Tehran', count: sales.length, totalAmount: sales.reduce((sum, sale) => sum + sale.totalAmount, 0), sales };
+    const [sales, sessions] = await this.prisma.$transaction([
+      this.prisma.sale.findMany({ where: { createdAt: { gte: start, lt: end } }, orderBy: { createdAt: 'desc' } }),
+      this.prisma.session.findMany({ where: { status: 'FINISHED', endedAt: { gte: start, lt: end } }, include: { device: { select: { name: true } } }, orderBy: { endedAt: 'desc' } }),
+    ]);
+    const salesTotal = sales.reduce((sum, sale) => sum + sale.totalAmount, 0);
+    const sessionsTotal = sessions.reduce((sum, session) => sum + (session.totalAmount || 0), 0);
+    return { date, timezone: 'Asia/Tehran', count: sales.length + sessions.length, totalAmount: salesTotal + sessionsTotal, sales, sessions };
   }
 
   async finishSession(sessionId: string, discountPercent = 0) {
