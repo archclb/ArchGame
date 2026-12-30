@@ -56,6 +56,7 @@ model Session {
   durationSeconds   Int?
   usageAmount       Int?
   addonsAmount      Int            @default(0)
+  discountPercent   Int            @default(0)
   totalAmount       Int?
   createdAt         DateTime       @default(now())
   addons            SessionAddon[]
@@ -68,6 +69,7 @@ model Addon {
   id        String         @id @default(uuid())
   name      String         @unique
   price     Int
+  stock     Int            @default(0)
   category  String         @default("سایر")
   sortOrder Int            @default(0)
   active    Boolean        @default(true)
@@ -97,6 +99,30 @@ model User {
   passwordHash      String
   role              String   @default("ADMIN")
   mustChangePassword Boolean @default(true)
+  tokenVersion      Int      @default(0)
   createdAt         DateTime @default(now())
   updatedAt         DateTime @updatedAt
+}
+
+model Sale {
+  id          String   @id @default(uuid())
+  invoiceId   String
+  addonId     String?
+  itemName    String
+  unitPrice   Int
+  quantity    Int
+  totalAmount Int
+  paymentMethod String @default("CASH")
+  createdAt   DateTime @default(now())
+  @@index([createdAt])
+  @@index([invoiceId])
+}
+
+model AddonCategory {
+  id        String   @id @default(uuid())
+  name      String   @unique
+  sortOrder Int      @default(0)
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }
