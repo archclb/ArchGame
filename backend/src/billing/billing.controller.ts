@@ -18,10 +18,10 @@ export class BillingController {
   listAddons(@Query('includeInactive') includeInactive?: string) { return this.billing.listAddons(includeInactive !== 'false'); }
 
   @Post('addons')
-  createAddon(@Body() body: { name?: string; price?: number; category?: string; sortOrder?: number } = {}) { return this.billing.createAddon(body); }
+  createAddon(@Body() body: { name?: string; price?: number; category?: string; sortOrder?: number; stock?: number } = {}) { return this.billing.createAddon(body); }
 
   @Patch('addons/:addonId')
-  updateAddon(@Param('addonId') addonId: string, @Body() body: { name?: string; price?: number; category?: string; sortOrder?: number; active?: boolean } = {}) { return this.billing.updateAddon(addonId, body); }
+  updateAddon(@Param('addonId') addonId: string, @Body() body: { name?: string; price?: number; category?: string; sortOrder?: number; active?: boolean; stock?: number } = {}) { return this.billing.updateAddon(addonId, body); }
 
   @Get('devices')
   listDevices() {
@@ -39,9 +39,15 @@ export class BillingController {
   }
 
   @Get('sessions')
-  listSessions(@Query('search') search?: string) {
-    return this.billing.listSessions(search);
+  listSessions(@Query('search') search?: string, @Query('page') page?: string, @Query('pageSize') pageSize?: string) {
+    return this.billing.listSessions(search, Number(page || 1), Number(pageSize || 20));
   }
+
+  @Post('sales')
+  createStandaloneSale(@Body() body: { addonId?: string; quantity?: number } = {}) { return this.billing.createStandaloneSale(body); }
+
+  @Get('sales/daily')
+  listDailySales(@Query('day') day?: string) { return this.billing.listDailySales(day); }
 
   @Patch('sessions/:sessionId/addons/:addonId')
   updateSessionAddon(@Param('sessionId') sessionId: string, @Param('addonId') addonId: string, @Body() body: { name?: string; unitPrice?: number; quantity?: number } = {}) {
@@ -70,8 +76,8 @@ export class BillingController {
   }
 
   @Post('sessions/:sessionId/finish')
-  finishSession(@Param('sessionId') sessionId: string) {
-    return this.billing.finishSession(sessionId);
+  finishSession(@Param('sessionId') sessionId: string, @Body() body: { discountPercent?: number } = {}) {
+    return this.billing.finishSession(sessionId, body.discountPercent ?? 0);
   }
 
   @Get('sessions/:sessionId/quote')
