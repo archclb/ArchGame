@@ -93,6 +93,19 @@ export class BillingService {
     } catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('این نام دسته‌بندی قبلاً استفاده شده است.'); throw error; }
   }
 
+  listAddonCategories() {
+    return this.prisma.addonCategory.findMany({ where: { active: true }, orderBy: [{ sortOrder: 'asc' }, { name: 'asc' }] });
+  }
+
+  async createAddonCategory(input: { name?: string; sortOrder?: number }) {
+    const name = input.name?.trim();
+    const sortOrder = input.sortOrder ?? 0;
+    if (!name) throw new BadRequestException('نام دسته الزامی است.');
+    if (!Number.isSafeInteger(sortOrder)) throw new BadRequestException('ترتیب باید عدد صحیح باشد.');
+    try { return await this.prisma.addonCategory.create({ data: { name, sortOrder } }); }
+    catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('این دسته قبلاً ثبت شده است.'); throw error; }
+  }
+
   listAddons(includeInactive = true) {
     return this.prisma.addon.findMany({ where: includeInactive ? {} : { active: true }, orderBy: [{ category: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }] });
   }
