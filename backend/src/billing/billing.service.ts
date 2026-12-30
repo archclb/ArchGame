@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { calculateUsageCharge } from './pricing';
+import { randomUUID } from 'crypto';
 
 @Injectable()
 export class BillingService {
@@ -96,17 +97,19 @@ export class BillingService {
     return this.prisma.addon.findMany({ where: includeInactive ? {} : { active: true }, orderBy: [{ category: 'asc' }, { sortOrder: 'asc' }, { name: 'asc' }] });
   }
 
-  async createAddon(input: { name?: string; price?: number; category?: string; sortOrder?: number }) {
+  async createAddon(input: { name?: string; price?: number; category?: string; sortOrder?: number; stock?: number }) {
     const name = input.name?.trim(); const category = input.category?.trim() || 'سایر';
     if (!name) throw new BadRequestException('نام آیتم الزامی است.');
     if (!Number.isSafeInteger(input.price) || (input.price ?? 0) <= 0) throw new BadRequestException('قیمت باید عدد صحیح مثبت باشد.');
     const sortOrder = input.sortOrder ?? 0;
+    const stock = input.stock ?? 0;
     if (!Number.isSafeInteger(sortOrder)) throw new BadRequestException('ترتیب باید عدد صحیح باشد.');
-    try { return await this.prisma.addon.create({ data: { name, price: input.price as number, category, sortOrder } }); }
+    if (!Number.isSafeInteger(stock) || stock < 0) throw new BadRequestException('موجودی باید عدد صحیح نامنفی باشد.');
+    try { return await this.prisma.addon.create({ data: { name, price: input.price as number, category, sortOrder, stock } }); }
     catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('این آیتم قبلاً ثبت شده است.'); throw error; }
   }
 
-  async updateAddon(id: string, input: { name?: string; price?: number; category?: string; sortOrder?: number; active?: boolean }) {
+  async updateAddon(id: string, input: { name?: string; price?: number; category?: string; sortOrder?: number; active?: boolean; stock?: number }) {
     const current = await this.prisma.addon.findUnique({ where: { id } });
     if (!current) throw new NotFoundException('آیتم پیدا نشد.');
     const data: Prisma.AddonUpdateInput = {};
@@ -115,17 +118,21 @@ export class BillingService {
     if (input.category !== undefined) { const category = input.category.trim(); if (!category) throw new BadRequestException('دسته آیتم الزامی است.'); data.category = category; }
     if (input.sortOrder !== undefined) { if (!Number.isSafeInteger(input.sortOrder)) throw new BadRequestException('ترتیب باید عدد صحیح باشد.'); data.sortOrder = input.sortOrder; }
     if (input.active !== undefined) data.active = input.active;
+    if (input.stock !== undefined) { if (!Number.isSafeInteger(input.stock) || input.stock < 0) throw new BadRequestException('موجودی باید عدد صحیح نامنفی باشد.'); data.stock = input.stock; }
     try { return await this.prisma.addon.update({ where: { id }, data }); }
     catch (error) { if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') throw new ConflictException('این نام آیتم قبلاً استفاده شده است.'); throw error; }
   }
 
-  listSessions(search?: string) {
+  async listSessions(search?: string, page = 1, pageSize = 20) {
     const term = search?.trim();
-    return this.prisma.session.findMany({
-      where: term ? { OR: [{ customerName: { contains: term, mode: 'insensitive' } }, { device: { is: { name: { contains: term, mode: 'insensitive' } } } }] } : {},
-      orderBy: { startedAt: 'desc' }, take: 200,
-      include: { device: { select: { id: true, name: true, type: true } }, addons: true },
-    });
+    const where = term ? { OR: [{ customerName: { contains: term, mode: 'insensitive' as const } }, { device: { is: { name: { contains: term, mode: 'insensitive' as const } } } }] } : {};
+    const safePage = Number.isSafeInteger(page) && page > 0 ? page : 1;
+    const safeSize = Number.isSafeInteger(pageSize) ? Math.min(100, Math.max(1, pageSize)) : 20;
+    const [items, total] = await this.prisma.$transaction([
+      this.prisma.session.findMany({ where, orderBy: { startedAt: 'desc' }, skip: (safePage - 1) * safeSize, take: safeSize, include: { device: { select: { id: true, name: true, type: true } }, addons: true } }),
+      this.prisma.session.count({ where }),
+    ]);
+    return { items, total, page: safePage, pageSize: safeSize, totalPages: Math.max(1, Math.ceil(total / safeSize)) };
   }
 
   async updateSessionAddon(sessionId: string, addonId: string, input: { name?: string; unitPrice?: number; quantity?: number }) {
@@ -141,6 +148,13 @@ export class BillingService {
       if (!name) throw new BadRequestException('نام قلم الزامی است.');
       if (!Number.isSafeInteger(unitPrice) || unitPrice <= 0) throw new BadRequestException('قیمت باید عدد صحیح مثبت باشد.');
       if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1000) throw new BadRequestException('تعداد باید بین ۱ تا ۱۰۰۰ باشد.');
+      const delta = quantity - item.quantity;
+      if (item.addonId && delta > 0) {
+        const deducted = await tx.addon.updateMany({ where: { id: item.addonId, stock: { gte: delta } }, data: { stock: { decrement: delta } } });
+        if (deducted.count !== 1) throw new ConflictException('موجودی این آیتم کافی نیست.');
+      } else if (item.addonId && delta < 0) {
+        await tx.addon.update({ where: { id: item.addonId }, data: { stock: { increment: -delta } } });
+      }
       const newTotal = BigInt(unitPrice) * BigInt(quantity);
       if (newTotal > BigInt(Number.MAX_SAFE_INTEGER)) throw new BadRequestException('مبلغ این ردیف بیش از حد مجاز است.');
       await tx.sessionAddon.update({ where: { id: addonId }, data: { name, unitPrice, quantity } });
@@ -158,6 +172,7 @@ export class BillingService {
       const item = await tx.sessionAddon.findFirst({ where: { id: addonId, sessionId } });
       if (!item) throw new NotFoundException('قلم جانبی پیدا نشد.');
       await tx.sessionAddon.delete({ where: { id: addonId } });
+      if (item.addonId) await tx.addon.update({ where: { id: item.addonId }, data: { stock: { increment: item.quantity } } });
       const addons = await tx.sessionAddon.findMany({ where: { sessionId } });
       const addonsAmount = addons.reduce((sum, row) => sum + row.unitPrice * row.quantity, 0);
       return tx.session.update({ where: { id: sessionId }, data: { addonsAmount }, include: { addons: true } });
@@ -218,6 +233,10 @@ export class BillingService {
       const session = await tx.session.findUnique({ where: { id: sessionId } });
       if (!session) throw new NotFoundException('جلسه پیدا نشد.');
       if (session.status !== 'ACTIVE') throw new ConflictException('امکان افزودن قلم به جلسه بسته‌شده وجود ندارد.');
+      if (catalogItem) {
+        const deducted = await tx.addon.updateMany({ where: { id: catalogItem.id, active: true, stock: { gte: quantity } }, data: { stock: { decrement: quantity } } });
+        if (deducted.count !== 1) throw new ConflictException('موجودی این آیتم کافی نیست.');
+      }
       await tx.sessionAddon.create({
         data: { sessionId, addonId: catalogItem?.id, name, unitPrice: unitPrice as number, quantity },
       });
@@ -230,7 +249,32 @@ export class BillingService {
     });
   }
 
-  async finishSession(sessionId: string) {
+  async createStandaloneSale(input: { addonId?: string; quantity?: number }) {
+    const quantity = input.quantity ?? 1;
+    if (!input.addonId) throw new BadRequestException('انتخاب آیتم الزامی است.');
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1000) throw new BadRequestException('تعداد باید بین ۱ تا ۱۰۰۰ باشد.');
+    return this.prisma.$transaction(async tx => {
+      const item = await tx.addon.findUnique({ where: { id: input.addonId! } });
+      if (!item || !item.active) throw new NotFoundException('آیتم فعال پیدا نشد.');
+      const total = BigInt(item.price) * BigInt(quantity);
+      if (total > BigInt(Number.MAX_SAFE_INTEGER)) throw new BadRequestException('مبلغ فروش بیش از حد مجاز است.');
+      const updated = await tx.addon.updateMany({ where: { id: item.id, active: true, stock: { gte: quantity } }, data: { stock: { decrement: quantity } } });
+      if (updated.count !== 1) throw new ConflictException('موجودی این آیتم کافی نیست.');
+      return tx.sale.create({ data: { invoiceId: randomUUID(), addonId: item.id, itemName: item.name, unitPrice: item.price, quantity, totalAmount: Number(total) } });
+    });
+  }
+
+  async listDailySales(day?: string) {
+    const date = day || new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tehran' }).format(new Date());
+    if (!/^\\d{4}-\\d{2}-\\d{2}$/.test(date)) throw new BadRequestException('تاریخ باید به شکل YYYY-MM-DD باشد.');
+    const start = new Date(date + 'T00:00:00+03:30');
+    const end = new Date(start.getTime() + 86400000);
+    const sales = await this.prisma.sale.findMany({ where: { createdAt: { gte: start, lt: end } }, orderBy: { createdAt: 'desc' } });
+    return { date, timezone: 'Asia/Tehran', count: sales.length, totalAmount: sales.reduce((sum, sale) => sum + sale.totalAmount, 0), sales };
+  }
+
+  async finishSession(sessionId: string, discountPercent = 0) {
+    if (!Number.isSafeInteger(discountPercent) || discountPercent < 0 || discountPercent > 100) throw new BadRequestException('درصد تخفیف باید بین صفر تا ۱۰۰ باشد.');
     return this.prisma.$transaction(async (tx) => {
       const session = await tx.session.findUnique({ where: { id: sessionId } });
       if (!session) throw new NotFoundException('جلسه پیدا نشد.');
@@ -244,6 +288,8 @@ export class BillingService {
 
       const addons = await tx.sessionAddon.findMany({ where: { sessionId } });
       const addonsAmount = addons.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+      const discountAmount = Math.round(quote.usageAmount * discountPercent / 100);
+      const discountedUsageAmount = quote.usageAmount - discountAmount;
       const updated = await tx.session.updateMany({
         where: { id: sessionId, status: 'ACTIVE' },
         data: {
@@ -251,8 +297,9 @@ export class BillingService {
           endedAt,
           durationSeconds: quote.durationSeconds,
           usageAmount: quote.usageAmount,
+          discountPercent,
           addonsAmount,
-          totalAmount: quote.usageAmount + addonsAmount,
+          totalAmount: discountedUsageAmount + addonsAmount,
         },
       });
       if (updated.count !== 1) throw new ConflictException('این جلسه هم‌زمان توسط اپراتور دیگری بسته شده است.');
@@ -265,8 +312,11 @@ export class BillingService {
         durationSeconds: quote.durationSeconds,
         billableMinutes: quote.billableMinutes,
         usageAmount: quote.usageAmount,
+        discountPercent,
+        discountAmount,
+        discountedUsageAmount,
         addonsAmount,
-        totalAmount: quote.usageAmount + addonsAmount,
+        totalAmount: discountedUsageAmount + addonsAmount,
       };
     });
   }
@@ -280,13 +330,19 @@ export class BillingService {
     const quote = calculateUsageCharge(session.hourlyRateSnapshot, Math.ceil(elapsedMs / 1000));
     const addons = await this.prisma.sessionAddon.findMany({ where: { sessionId } });
     const addonsAmount = addons.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0);
+    const discountPercent = session.discountPercent || 0;
+    const discountAmount = Math.round(quote.usageAmount * discountPercent / 100);
+    const discountedUsageAmount = quote.usageAmount - discountAmount;
     return {
       sessionId,
       status: session.status,
       hourlyRate: session.hourlyRateSnapshot,
       ...quote,
+      discountPercent,
+      discountAmount,
+      discountedUsageAmount,
       addonsAmount,
-      totalAmount: quote.usageAmount + addonsAmount,
+      totalAmount: discountedUsageAmount + addonsAmount,
     };
   }
 }
