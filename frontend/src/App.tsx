@@ -2,7 +2,9 @@ import { FormEvent, useCallback, useEffect, useMemo, useState } from 'react';
 import { Activity, CircleDollarSign, Clock3, Gamepad2, Monitor, Plus, RefreshCw, Wifi, X, Play, Square, AlertCircle, Coffee, Tags, Package, Pencil, Power, Database, Download, Upload, ShieldCheck, AlertTriangle } from 'lucide-react';
 
 type Category = { id: string; name: string; sortOrder: number; active: boolean; _count?: { devices: number } };
-type CatalogItem = { id: string; name: string; price: number; category: string; sortOrder: number; active: boolean };
+type CatalogItem = { id: string; name: string; price: number; stock: number; category: string; sortOrder: number; active: boolean };
+type ItemCategory = { id: string; name: string; sortOrder: number; active: boolean };
+type DailySales = { date: string; count: number; totalAmount: number; sales: { id: string; itemName: string; unitPrice: number; quantity: number; totalAmount: number; createdAt: string }[] };
 type SessionAddon = { id: string; addonId?: string | null; name: string; unitPrice: number; quantity: number };
 type Session = { id: string; customerName: string | null; startedAt: string; hourlyRateSnapshot: number; status: 'ACTIVE' | 'FINISHED'; addonsAmount: number; addons?: SessionAddon[] };
 type Device = { id: string; name: string; type: string; categoryId: string | null; category?: Category | null; hourlyRate: number; status: 'AVAILABLE' | 'IN_USE' | 'DISABLED'; sessions: Session[] };
@@ -23,6 +25,13 @@ export function Dashboard() {
   const [devices, setDevices] = useState<Device[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [catalog, setCatalog] = useState<CatalogItem[]>([]);
+  const [itemCategories, setItemCategories] = useState<ItemCategory[]>([]);
+  const [itemStock, setItemStock] = useState('0');
+  const [saleItemId, setSaleItemId] = useState('');
+  const [saleQuantity, setSaleQuantity] = useState('1');
+  const [dailySales, setDailySales] = useState<DailySales | null>(null);
+  const [historyPage, setHistoryPage] = useState(1);
+  const [historyTotalPages, setHistoryTotalPages] = useState(1);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState('');
@@ -54,10 +63,10 @@ export function Dashboard() {
 
   const load = useCallback(async () => {
     try {
-      const [d, c, a] = await Promise.all([
-        api<Device[]>('/devices'), api<Category[]>('/device-categories'), api<CatalogItem[]>('/addons'),
+      const [d, c, a, ic] = await Promise.all([
+        api<Device[]>('/devices'), api<Category[]>('/device-categories'), api<CatalogItem[]>('/addons'), api<ItemCategory[]>('/addon-categories'),
       ]);
-      setDevices(d); setCategories(c); setCatalog(a); setError('');
+      setDevices(d); setCategories(c); setCatalog(a); setItemCategories(ic); setError('');
       if (!categoryId && c.find(x => x.active)) setCategoryId(c.find(x => x.active)!.id);
     } catch (e) { setError(e instanceof Error ? e.message : 'خطا در دریافت اطلاعات'); }
     finally { setLoading(false); }
@@ -76,8 +85,8 @@ export function Dashboard() {
     return () => { cancelled = true; };
   }, [activeSessions]);
 
-  const loadHistory = async (search = historySearch) => {
-    try { setHistory(await api<HistorySession[]>(`/sessions${search.trim() ? `?search=${encodeURIComponent(search.trim())}` : ''}`)); }
+  const loadHistory = async (search = historySearch, page = historyPage) => {
+    try { const result = await api<{items: HistorySession[]; totalPages: number}>(`/sessions?search=${encodeURIComponent(search.trim())}&page=${page}&pageSize=20`); setHistory(result.items); setHistoryTotalPages(result.totalPages); setHistoryPage(page); }
     catch (e) { setError(e instanceof Error ? e.message : 'دریافت تاریخچه ناموفق بود.'); }
   };
   const createDevice = async (event: FormEvent) => {
@@ -107,7 +116,9 @@ export function Dashboard() {
   const finish = async (session: Session) => {
     if (!window.confirm('جلسه پایان یابد و مبلغ نهایی ثبت شود؟')) return;
     setBusy(session.id); setError('');
-    try { await api(`/sessions/${session.id}/finish`, { method: 'POST' }); await load(); }
+    const discountPercent = Number(window.prompt('درصد تخفیف فقط روی هزینه استفاده دستگاه (۰ تا ۱۰۰)', '0') ?? '0');
+    if (!Number.isInteger(discountPercent) || discountPercent < 0 || discountPercent > 100) { setError('درصد تخفیف باید بین صفر تا ۱۰۰ باشد.'); return; }
+    try { await api(`/sessions/${session.id}/finish`, { method: 'POST', body: JSON.stringify({ discountPercent }) }); await load(); }
     catch (e) { setError(e instanceof Error ? e.message : 'پایان جلسه ناموفق بود.'); }
     finally { setBusy(null); }
   };
@@ -128,9 +139,11 @@ export function Dashboard() {
     await updateDevice(device, { status });
   };
   const editAddonLine = async (session: Session, item: SessionAddon) => {
+    const name = window.prompt('نام آیتم', item.name); if (name === null) return;
+    const unitPrice = window.prompt('قیمت واحد (تومان)', String(item.unitPrice)); if (unitPrice === null) return;
     const quantity = window.prompt('تعداد', String(item.quantity)); if (quantity === null) return;
     setBusy(session.id);
-    try { await api(`/sessions/${session.id}/addons/${item.id}`, { method: 'PATCH', body: JSON.stringify({ quantity: Number(quantity) }) }); await load(); }
+    try { await api(`/sessions/${session.id}/addons/${item.id}`, { method: 'PATCH', body: JSON.stringify({ name, unitPrice: Number(unitPrice), quantity: Number(quantity) }) }); await load(); }
     catch (e) { setError(e instanceof Error ? e.message : 'ویرایش قلم ناموفق بود.'); }
     finally { setBusy(null); }
   };
@@ -164,18 +177,38 @@ export function Dashboard() {
     catch (e) { setError(e instanceof Error ? e.message : 'تغییر وضعیت دسته ناموفق بود.'); }
     finally { setBusy(null); }
   };
+  const createItemCategory = async () => {
+    const name = window.prompt('نام دسته جدید ابزار / آیتم'); if (!name?.trim()) return;
+    setBusy('item-category');
+    try { await api('/addon-categories', { method: 'POST', body: JSON.stringify({ name: name.trim() }) }); await load(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'ثبت دسته ناموفق بود.'); }
+    finally { setBusy(null); }
+  };
+  const createStandaloneSale = async (event: FormEvent) => {
+    event.preventDefault(); if (!saleItemId) return;
+    setBusy('sale');
+    try { await api('/sales', { method: 'POST', body: JSON.stringify({ addonId: saleItemId, quantity: Number(saleQuantity) }) }); setSaleItemId(''); setSaleQuantity('1'); await load(); await loadDailySales(); }
+    catch (e) { setError(e instanceof Error ? e.message : 'ثبت فروش ناموفق بود.'); }
+    finally { setBusy(null); }
+  };
+  const loadDailySales = async () => {
+    try { setDailySales(await api<DailySales>('/sales/daily')); }
+    catch (e) { setError(e instanceof Error ? e.message : 'گزارش فروش دریافت نشد.'); }
+  };
+
   const createCatalogItem = async (event: FormEvent) => {
     event.preventDefault(); setBusy('catalog');
-    try { await api('/addons', { method: 'POST', body: JSON.stringify({ name: itemName, price: Number(itemPrice), category: itemCategory, sortOrder: Number(itemOrder) }) }); setItemName(''); setItemPrice(''); await load(); }
+    try { await api('/addons', { method: 'POST', body: JSON.stringify({ name: itemName, price: Number(itemPrice), category: itemCategory, sortOrder: Number(itemOrder), stock: Number(itemStock) }) }); setItemName(''); setItemPrice(''); setItemStock('0'); await load(); }
     catch (e) { setError(e instanceof Error ? e.message : 'ثبت آیتم ناموفق بود.'); }
     finally { setBusy(null); }
   };
   const editCatalogItem = async (item: CatalogItem) => {
     const name = window.prompt('نام آیتم', item.name); if (name === null) return;
     const price = window.prompt('قیمت فعلی', String(item.price)); if (price === null) return;
-    const category = window.prompt('دسته آیتم (مثلاً نوشیدنی، خوراکی، لوازم)', item.category); if (category === null) return;
+    const category = window.prompt('دسته آیتم', item.category); if (category === null) return;
+    const stock = window.prompt('موجودی فعلی', String(item.stock)); if (stock === null) return;
     setBusy(item.id);
-    try { await api(`/addons/${item.id}`, { method: 'PATCH', body: JSON.stringify({ name, price: Number(price), category }) }); await load(); }
+    try { await api(`/addons/${item.id}`, { method: 'PATCH', body: JSON.stringify({ name, price: Number(price), category, stock: Number(stock) }) }); await load(); }
     catch (e) { setError(e instanceof Error ? e.message : 'ویرایش آیتم ناموفق بود.'); }
     finally { setBusy(null); }
   };
@@ -245,8 +278,8 @@ export function Dashboard() {
       <div className="nav-label">منوی اصلی</div>
       <a className="nav-item active" href="#"><Activity size={18}/> داشبورد</a>
       <a className="nav-item" href="#devices"><Monitor size={18}/> دستگاه‌ها</a>
-      <a className="nav-item" href="#categories"><Tags size={18}/> دسته‌بندی‌ها</a>
-      <a className="nav-item" href="#catalog"><Package size={18}/> آیتم‌ها و قیمت‌ها</a>
+      <a className="nav-item" href="#tools"><Package size={18}/> افزودن ابزار</a>
+      <a className="nav-item" href="#sales"><CircleDollarSign size={18}/> فروش و گزارش روزانه</a>
       <a className="nav-item" href="#backup"><Database size={18}/> پشتیبان‌گیری</a>
       <div className="sidebar-bottom"><span className="online-dot"/> شبکه داخلی فعال</div>
     </aside>
@@ -270,17 +303,19 @@ export function Dashboard() {
           {uncategorized.length > 0 && <section className="device-group"><div className="device-group-title"><h4>دسته‌بندی نشده</h4></div><div className="device-grid">{uncategorized.map(device => renderDevice(device))}</div></section>}</>}
       </section>
 
-      <section className="devices-panel" id="categories">
-        <div className="panel-title"><div><h3><Tags size={17}/> دسته‌بندی دستگاه‌ها</h3><p>مثلاً کامپیوتر، PS5، PS4، اتاق VIP؛ عدد ترتیب کمتر بالاتر نمایش داده می‌شود.</p></div><span className="count-pill">{money(categories.length)} دسته</span></div>
-        <form className="catalog-create-form" onSubmit={createCategory}><input required value={categoryName} onChange={e => setCategoryName(e.target.value)} placeholder="نام دسته جدید"/><input type="number" value={categoryOrder} onChange={e => setCategoryOrder(e.target.value)} placeholder="ترتیب" aria-label="ترتیب"/><button className="primary" disabled={busy === 'category'}><Plus size={15}/> افزودن دسته</button></form>
+      <section className="devices-panel" id="tools">
+        <div className="panel-title"><div><h3><Package size={17}/> افزودن ابزار و دسته‌بندی</h3><p>دسته‌های PS5، PS4، نوشیدنی و خوراکی را از این بخش مدیریت کن.</p></div><span className="count-pill">{money(categories.length)} دسته</span></div>
+        <button className="primary" onClick={() => void createItemCategory()} disabled={busy === 'item-category'}><Plus size={15}/> افزودن دسته ابزار</button><form className="catalog-create-form" onSubmit={createCategory}><input required value={categoryName} onChange={e => setCategoryName(e.target.value)} placeholder="نام دسته جدید"/><input type="number" value={categoryOrder} onChange={e => setCategoryOrder(e.target.value)} placeholder="ترتیب" aria-label="ترتیب"/><button className="primary" disabled={busy === 'category'}><Plus size={15}/> افزودن دسته</button></form>
         <div className="management-list">{categories.map(category => <div className="management-row" key={category.id}><div><b>{category.name}</b><small>{money(devices.filter(d => d.categoryId === category.id).length)} دستگاه · ترتیب {category.sortOrder}</small></div><span className={category.active ? 'catalog-active' : 'catalog-inactive'}>{category.active ? 'فعال' : 'غیرفعال'}</span><button onClick={() => void editCategory(category)}><Pencil size={14}/> ویرایش</button><button onClick={() => void toggleCategory(category)} disabled={busy === category.id}><Power size={14}/>{category.active ? 'غیرفعال' : 'فعال‌سازی'}</button></div>)}</div>
       </section>
 
       <section className="devices-panel" id="catalog">
-        <div className="panel-title"><div><h3><Package size={17}/> منوی آیتم‌های جانبی</h3><p>آیتم‌ها را یک‌بار ثبت کن؛ در هر جلسه فقط انتخاب و تعداد را وارد کن.</p></div><span className="count-pill">{money(activeCatalog.length)} آیتم فعال</span></div>
-        <form className="catalog-create-form" onSubmit={createCatalogItem}><input required value={itemName} onChange={e => setItemName(e.target.value)} placeholder="نام آیتم؛ مثلاً آب معدنی"/><input required type="number" min="1" value={itemPrice} onChange={e => setItemPrice(e.target.value)} placeholder="قیمت"/><input required value={itemCategory} onChange={e => setItemCategory(e.target.value)} placeholder="دسته؛ نوشیدنی"/><input type="number" value={itemOrder} onChange={e => setItemOrder(e.target.value)} placeholder="ترتیب"/><button className="primary" disabled={busy === 'catalog'}><Plus size={15}/> ثبت آیتم</button></form>
-        <div className="management-list">{catalog.map(item => <div className="management-row" key={item.id}><div><b>{item.name}</b><small>{item.category} · {money(item.price)} واحد · ترتیب {item.sortOrder}</small></div><span className={item.active ? 'catalog-active' : 'catalog-inactive'}>{item.active ? 'فعال' : 'غیرفعال'}</span><button onClick={() => void editCatalogItem(item)}><Pencil size={14}/> ویرایش</button><button onClick={() => void toggleCatalogItem(item)} disabled={busy === item.id}><Power size={14}/>{item.active ? 'غیرفعال' : 'فعال‌سازی'}</button></div>)}</div>
+        <div className="panel-title"><div><h3><Package size={17}/> ابزارها و موجودی</h3><p>قیمت و موجودی هر ابزار را ثبت کن؛ دسته از فهرست دسته‌های ابزار انتخاب می‌شود.</p></div><span className="count-pill">{money(activeCatalog.length)} آیتم فعال</span></div>
+        <form className="catalog-create-form" onSubmit={createCatalogItem}><input required value={itemName} onChange={e => setItemName(e.target.value)} placeholder="نام آیتم؛ مثلاً آب معدنی"/><input required type="number" min="1" value={itemPrice} onChange={e => setItemPrice(e.target.value)} placeholder="قیمت"/><select required value={itemCategory} onChange={e => setItemCategory(e.target.value)}><option value="">انتخاب دسته</option>{itemCategories.map(category => <option key={category.id} value={category.name}>{category.name}</option>)}</select><input required type="number" min="0" value={itemStock} onChange={e => setItemStock(e.target.value)} placeholder="موجودی اولیه"/><input type="number" value={itemOrder} onChange={e => setItemOrder(e.target.value)} placeholder="ترتیب"/><button className="primary" disabled={busy === 'catalog'}><Plus size={15}/> ثبت آیتم</button></form>
+        <div className="management-list">{catalog.map(item => <div className="management-row" key={item.id}><div><b>{item.name}</b><small>{item.category} · {money(item.price)} تومان · موجودی {money(item.stock)} · ترتیب {item.sortOrder}</small></div><span className={item.active ? 'catalog-active' : 'catalog-inactive'}>{item.active ? 'فعال' : 'غیرفعال'}</span><button onClick={() => void editCatalogItem(item)}><Pencil size={14}/> ویرایش</button><button onClick={() => void toggleCatalogItem(item)} disabled={busy === item.id}><Power size={14}/>{item.active ? 'غیرفعال' : 'فعال‌سازی'}</button></div>)}</div>
       </section>
+
+      <section className="devices-panel" id="sales"><div className="panel-title"><div><h3>فروش مستقل و گزارش روزانه</h3><p>فروش آیتم بدون اتصال به جلسه؛ گزارش بر اساس ساعت تهران</p></div><button className="primary" onClick={() => void loadDailySales()}>به‌روزرسانی گزارش</button></div><form className="catalog-create-form" onSubmit={createStandaloneSale}><select required value={saleItemId} onChange={e => setSaleItemId(e.target.value)}><option value="">انتخاب آیتم</option>{activeCatalog.map(item => <option key={item.id} value={item.id}>{item.category} · {item.name} · موجودی {item.stock} · {money(item.price)} تومان</option>)}</select><input required type="number" min="1" max="1000" value={saleQuantity} onChange={e => setSaleQuantity(e.target.value)} placeholder="تعداد"/><button className="primary" disabled={!saleItemId || busy === 'sale'}><Plus size={15}/> ثبت فروش نقدی</button></form>{dailySales && <><div className="stats"><article className="stat-card"><span>تاریخ تهران</span><strong>{dailySales.date}</strong></article><article className="stat-card"><span>تعداد ردیف فروش</span><strong>{money(dailySales.count)}</strong></article><article className="stat-card"><span>جمع فروش</span><strong>{money(dailySales.totalAmount)} تومان</strong></article></div><div className="management-list">{dailySales.sales.map(sale => <div className="management-row" key={sale.id}><div><b>{sale.itemName}</b><small>{money(sale.quantity)} × {money(sale.unitPrice)} تومان · {new Date(sale.createdAt).toLocaleTimeString('fa-IR', { timeZone: 'Asia/Tehran' })}</small></div><b>{money(sale.totalAmount)} تومان</b></div>)}</div></>}</section>
 
       <section className="devices-panel backup-panel" id="backup">
         <div className="panel-title"><div><h3><Database size={18}/> پشتیبان‌گیری و بازیابی</h3><p>انتقال امن اطلاعات ArchGame بین سیستم‌ها و نگهداری نسخه‌های پشتیبان</p></div><span className="count-pill">PostgreSQL</span></div>
@@ -295,7 +330,7 @@ export function Dashboard() {
         </div>}
         <p className="backup-footnote"><AlertTriangle size={14}/> کلید BACKUP_ACCESS_KEY هم دسترسی و هم رمزگشایی فایل را کنترل می‌کند؛ همان کلید باید روی سیستم مقصد نیز تنظیم شود. فایل بکاپ را در مکانی جدا از کامپیوتر سرور نیز نگه دارید؛ بکاپ روی همان دیسک به‌تنهایی در برابر خرابی دیسک کافی نیست.</p>
       </section>
-      <section className="devices-panel history-panel"><div className="panel-title"><div><h3>تاریخچه جلسات و فاکتورها</h3><p>آخرین ۲۰۰ جلسه · جستجو بر اساس مشتری یا دستگاه</p></div><button className="primary" onClick={() => { setHistoryOpen(v => !v); if (!historyOpen) void loadHistory(); }}>{historyOpen ? 'بستن تاریخچه' : 'نمایش تاریخچه'}</button></div>{historyOpen && <><div className="history-search"><input value={historySearch} onChange={e => setHistorySearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void loadHistory(); }} placeholder="نام مشتری یا دستگاه..."/><button className="primary" onClick={() => void loadHistory()}>جستجو</button></div><div className="history-table-wrap"><table className="history-table"><thead><tr><th>دستگاه</th><th>مشتری</th><th>شروع</th><th>پایان</th><th>مبلغ نهایی</th><th>وضعیت</th></tr></thead><tbody>{history.map(row => <tr key={row.id}><td>{row.device.name}</td><td>{row.customerName || '—'}</td><td>{new Date(row.startedAt).toLocaleString('fa-IR')}</td><td>{row.endedAt ? new Date(row.endedAt).toLocaleString('fa-IR') : 'در حال اجرا'}</td><td>{row.totalAmount == null ? '—' : money(row.totalAmount)}</td><td>{row.status === 'ACTIVE' ? 'فعال' : row.status === 'FINISHED' ? 'تسویه‌شده' : 'لغوشده'}</td></tr>)}</tbody></table>{history.length === 0 && <p className="history-empty">موردی پیدا نشد.</p>}</div></>}</section>
+      <section className="devices-panel history-panel"><div className="panel-title"><div><h3>تاریخچه جلسات و فاکتورها</h3><p>صفحه‌بندی ۲۰ موردی · جستجو بر اساس مشتری یا دستگاه</p></div><button className="primary" onClick={() => { setHistoryOpen(v => !v); if (!historyOpen) void loadHistory(); }}>{historyOpen ? 'بستن تاریخچه' : 'نمایش تاریخچه'}</button></div>{historyOpen && <><div className="history-search"><input value={historySearch} onChange={e => setHistorySearch(e.target.value)} onKeyDown={e => { if (e.key === 'Enter') void loadHistory(); }} placeholder="نام مشتری یا دستگاه..."/><button className="primary" onClick={() => void loadHistory()}>جستجو</button></div><div className="history-table-wrap"><table className="history-table"><thead><tr><th>دستگاه</th><th>مشتری</th><th>شروع</th><th>پایان</th><th>مبلغ نهایی</th><th>وضعیت</th></tr></thead><tbody>{history.map(row => <tr key={row.id}><td>{row.device.name}</td><td>{row.customerName || '—'}</td><td>{new Date(row.startedAt).toLocaleString('fa-IR')}</td><td>{row.endedAt ? new Date(row.endedAt).toLocaleString('fa-IR') : 'در حال اجرا'}</td><td>{row.totalAmount == null ? '—' : money(row.totalAmount)}</td><td>{row.status === 'ACTIVE' ? 'فعال' : row.status === 'FINISHED' ? 'تسویه‌شده' : 'لغوشده'}</td></tr>)}</tbody></table>{history.length === 0 && <p className="history-empty">موردی پیدا نشد.</p>}</div><div className="history-search"><button className="primary" disabled={historyPage <= 1} onClick={() => void loadHistory(historySearch, historyPage - 1)}>صفحه قبل</button><span>صفحه {money(historyPage)} از {money(historyTotalPages)}</span><button className="primary" disabled={historyPage >= historyTotalPages} onClick={() => void loadHistory(historySearch, historyPage + 1)}>صفحه بعد</button></div></>}</section>
       <footer><span>ArchGame · مدیریت گیم‌نت و پشتیبان‌گیری</span><span>به‌روزرسانی خودکار هر ۱۰ ثانیه</span></footer>
     </section>
 
@@ -315,7 +350,7 @@ export function Dashboard() {
       <div className="device-meta"><span>تعرفه ساعتی</span><b>{money(device.hourlyRate)} <small>واحد</small></b></div>
       {session ? <div className="session-box"><div className="session-row"><span>مشتری</span><b>{session.customerName || 'ثبت نشده'}</b></div><div className="timer"><Clock3 size={15}/>{duration(elapsed)}</div>
         {(session.addons || []).length > 0 && <div className="addon-list">{session.addons!.map(item => <div className="session-row" key={item.id}><span>{item.name} × {money(item.quantity)}</span><b>{money(item.unitPrice * item.quantity)}</b><span className="inline-actions"><button onClick={() => void editAddonLine(session, item)}>تعداد</button><button onClick={() => void removeAddonLine(session, item)}>حذف</button></span></div>)}</div>}
-        <button className="addon-button full" onClick={() => { setAddonFor(session); setSelectedAddonId(activeCatalog[0]?.id || ''); setAddonQuantity('1'); }} disabled={!activeCatalog.length}><Coffee size={15}/> افزودن آیتم از منو</button><div className="session-row"><span>هزینه تا این لحظه</span><b className="amount">{money(quote?.totalAmount ?? 0)} واحد</b></div><button className="danger full" disabled={busy === session.id} onClick={() => void finish(session)}><Square size={15}/>{busy === session.id ? 'در حال ثبت...' : 'پایان جلسه و تسویه'}</button>
+        <button className="addon-button full" onClick={() => { setAddonFor(session); setSelectedAddonId(''); setAddonQuantity('1'); }} disabled={!activeCatalog.length}><Coffee size={15}/> افزودن آیتم از منو</button><div className="session-row"><span>هزینه تا این لحظه</span><b className="amount">{money(quote?.totalAmount ?? 0)} واحد</b></div><button className="danger full" disabled={busy === session.id} onClick={() => void finish(session)}><Square size={15}/>{busy === session.id ? 'در حال ثبت...' : 'پایان جلسه و تسویه'}</button>
       </div> : <button className="start-button full" disabled={device.status !== 'AVAILABLE'} onClick={() => setStarting(device)}><Play size={15}/> شروع بازی</button>}
     </article>;
   }
