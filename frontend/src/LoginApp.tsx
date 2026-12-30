@@ -16,12 +16,13 @@ export default function LoginApp() {
     let active = true;
     fetch('/api/auth/me', { headers: { Authorization: 'Bearer ' + token } })
       .then(async r => {
-        if (!r.ok) throw new Error('نشست منقضی شده است');
+        if (r.status === 401) throw new Error('نشست منقضی شده است');
+        if (!r.ok) throw new Error('فعلاً ارتباط با سرور برقرار نشد.');
         return r.json();
       })
       .then(d => { if (active) setMustChange(!!d.mustChangePassword); })
-      .catch(() => {
-        if (active) {
+      .catch((error) => {
+        if (active && error instanceof Error && error.message === 'نشست منقضی شده است') {
           localStorage.removeItem('archgame_token');
           setToken('');
           setMustChange(false);
@@ -42,7 +43,7 @@ export default function LoginApp() {
     try {
       const r = await fetch('/api/auth/change-password', { method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer '+token}, body:JSON.stringify({currentPassword:current,newPassword:next}) });
       const d = await r.json(); if (!r.ok) throw new Error(d.message || 'تغییر رمز انجام نشد');
-      setMustChange(false); setCurrent(''); setNext('');
+      if (d.token) { localStorage.setItem('archgame_token', d.token); setToken(d.token); } setMustChange(false); setCurrent(''); setNext('');
     } catch (x) { setError(x instanceof Error ? x.message : 'خطا'); } finally { setBusy(false); }
   };
   if (token && !mustChange) return <><div style={{position:'fixed',zIndex:50,top:12,left:12}}><button onClick={()=>{localStorage.removeItem('archgame_token');setToken('');setPassword('');}}>خروج</button><button onClick={()=>setMustChange(true)}>تغییر رمز</button></div><Dashboard /></>;
